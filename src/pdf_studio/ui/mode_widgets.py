@@ -5,6 +5,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QLabel, QListWidget, QListWidgetItem, QSplitter, QVBoxLayout, QWidget
 
+from .search_bar import SearchBar
 from .viewer_widget import PdfViewerWidget
 
 CORAL = "#da7756"  # 1차 추정치 — 실제 화면 확인 후 최종 확정 (PRD §3-1, design-system 로그 참조)
@@ -23,6 +24,15 @@ class ReadModeWidget(QWidget):
         self._empty_label = QLabel("Ctrl+O로 PDF 열기", self)
         self._empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
+        self.search_bar = SearchBar(self)
+        self.search_bar.hide()
+        self.search_bar.search_requested.connect(self._on_search_requested)
+        self.search_bar.next_requested.connect(self.viewer.next_match)
+        self.search_bar.previous_requested.connect(self.viewer.previous_match)
+        self.search_bar.closed.connect(self.close_search)
+        self.viewer.search_changed.connect(self.search_bar.set_match_status)
+
+        layout.addWidget(self.search_bar)
         layout.addWidget(self._empty_label)
         layout.addWidget(self.viewer)
         self.viewer.hide()
@@ -33,14 +43,28 @@ class ReadModeWidget(QWidget):
         self._empty_label.setText("Ctrl+O로 PDF 열기")
         self._empty_label.hide()
         self.viewer.show()
+        self.close_search()
 
     def _on_open_failed(self, message: str) -> None:
         self._empty_label.setText(f"{message}\n\nCtrl+O로 다시 열기")
         self._empty_label.show()
         self.viewer.hide()
+        self.close_search()
 
     def open_document(self, path: Path) -> None:
         self.viewer.open_document(path)
+
+    def open_search(self) -> None:
+        self.search_bar.show()
+        self.search_bar.focus_input()
+
+    def close_search(self) -> None:
+        self.viewer.clear_search()
+        self.search_bar.clear_input()
+        self.search_bar.hide()
+
+    def _on_search_requested(self, query: str) -> None:
+        self.viewer.search(query)
 
 
 class AnnotateModeWidget(QWidget):

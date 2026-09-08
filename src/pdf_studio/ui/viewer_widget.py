@@ -18,6 +18,10 @@ MAX_ZOOM = 4.0
 ZOOM_STEP = 1.25
 FIT_WIDTH_MARGIN_PT = 16.0
 
+SEARCH_HIGHLIGHT_COLOR = QColor(255, 235, 59, 110)
+SEARCH_CURRENT_COLOR = QColor(255, 111, 0, 170)
+SEARCH_MARGIN_PT = 40.0  # 현재 결과로 스크롤할 때 뷰포트 가장자리에 남길 여백
+
 
 class _PageSlot:
     """페이지 하나의 화면 아이템 묶음(배경 + 픽스맵) + 레이아웃 좌표."""
@@ -50,6 +54,7 @@ class PdfViewerWidget(QGraphicsView):
     page_changed = Signal(int)
     document_opened = Signal(int)  # page_count
     open_failed = Signal(str)  # 에러 메시지
+    search_changed = Signal(int, int)  # (현재 결과 번호(1-based, 없으면 0), 전체 결과 수)
 
     def __init__(self, parent=None, view_state_store: ViewStateStore | None = None):
         super().__init__(parent)
@@ -64,6 +69,10 @@ class PdfViewerWidget(QGraphicsView):
         self._layouts: list[PageLayout] = []
         self._zoom = 1.0
         self._current_page = 0
+
+        self._search_results: list[tuple[int, QRectF]] = []
+        self._highlight_items: list[QGraphicsRectItem] = []
+        self._current_match_index = -1
 
         self.verticalScrollBar().valueChanged.connect(self._update_visible_pages)
         self.horizontalScrollBar().valueChanged.connect(self._update_visible_pages)
@@ -102,6 +111,7 @@ class PdfViewerWidget(QGraphicsView):
     def close_document(self) -> None:
         if self._document is None:
             return
+        self.clear_search()
         self._save_state()
         self._document.close()
         self._document = None
@@ -170,6 +180,62 @@ class PdfViewerWidget(QGraphicsView):
     @property
     def page_count(self) -> int:
         return self._document.page_count if self._document else 0
+
+    # ---- 검색 (PRD §4-5 F4, 텍스트 PDF만 — 검색 범위: 현재 문서 전체) ----
+
+    def search(self, query: str) -> int:
+        """문서 전체에서 query를 찾아 하이라이트하고 첫 결과로 이동. 결과 수를 반환.
+
+        하이라이트는 페이지 배경(_PageSlot.background)의 자식 아이템이라 해당 페이지가
+        아직 래스터화(렌더)되지 않았어도 그릴 수 있다 — 실제 픽스맵은 첫 결과로 스크롤할
+        때 기존 가상화 경로(_update_visible_pages)를 그대로 타고 렌더된다."""
+        self.clear_search()
+        if self._document is None or not query:
+            return 0
+        self._search_results = self._document.search_document(query)
+        for page_index, rect in self._search_results:
+            item = QGraphicsRectItem(rect, self._slots[page_index].background)
+            item.setBrush(QBrush(SEARCH_HIGHLIGHT_COLOR))
+            item.setPen(QPen(Qt.PenStyle.NoPen))
+            item.setZValue(1.0)
+            self._highlight_items.append(item)
+        if self._search_results:
+            self._select_match(0)
+        return len(self._search_results)
+
+    def clear_search(self) -> None:
+        """검색 상태 초기화 — 쿼리가 비거나 결과가 0건인 경우도 포함해 항상
+        search_changed(0, 0)을 발화한다. self-review에서 발견: search()가 빈 쿼리로
+        조기 반환할 때 이 신호가 안 나가 SearchBar 상태 라벨이 이전 검색 결과 수
+        (예: "1/4")로 남아 있는 채 next/prev가 조용히 아무 것도 안 하는 상태가 됐었다."""
+        for item in self._highlight_items:
+            if item.scene() is not None:
+                self._scene.removeItem(item)
+        self._highlight_items = []
+        self._search_results = []
+        self._current_match_index = -1
+        self.search_changed.emit(0, 0)
+
+    def next_match(self) -> None:
+        if self._search_results:
+            self._select_match(self._current_match_index + 1)
+
+    def previous_match(self) -> None:
+        if self._search_results:
+            self._select_match(self._current_match_index - 1)
+
+    def _select_match(self, index: int) -> None:
+        index = index % len(self._search_results)
+        if 0 <= self._current_match_index < len(self._highlight_items):
+            self._highlight_items[self._current_match_index].setBrush(QBrush(SEARCH_HIGHLIGHT_COLOR))
+        self._current_match_index = index
+        self._highlight_items[index].setBrush(QBrush(SEARCH_CURRENT_COLOR))
+
+        page_index, rect = self._search_results[index]
+        origin = self._slots[page_index].background.pos()
+        scene_rect = rect.translated(origin.x(), origin.y())
+        self.ensureVisible(scene_rect, SEARCH_MARGIN_PT, SEARCH_MARGIN_PT)
+        self.search_changed.emit(index + 1, len(self._search_results))
 
     # ---- 가상화: 뷰포트 근처만 렌더 ----
 

@@ -138,6 +138,41 @@ class MainWindow(QMainWindow):
         )
         self.registry.register(
             Command(
+                id="search.open",
+                title="문서 검색",
+                callback=lambda: self.read_view.open_search(),
+                category="search",
+                is_enabled=self._has_document,
+            )
+        )
+        self.registry.register(
+            Command(
+                id="search.next",
+                title="다음 검색 결과",
+                callback=lambda: self.read_view.viewer.next_match(),
+                category="search",
+                is_enabled=self._has_document,
+            )
+        )
+        self.registry.register(
+            Command(
+                id="search.previous",
+                title="이전 검색 결과",
+                callback=lambda: self.read_view.viewer.previous_match(),
+                category="search",
+                is_enabled=self._has_document,
+            )
+        )
+        self.registry.register(
+            Command(
+                id="search.close",
+                title="검색 닫기",
+                callback=lambda: self.read_view.close_search(),
+                category="search",
+            )
+        )
+        self.registry.register(
+            Command(
                 id="app.mode.read",
                 title="읽기 모드로 전환",
                 callback=lambda: self._switch_mode(0),

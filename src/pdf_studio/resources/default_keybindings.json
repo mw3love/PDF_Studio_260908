@@ -12,5 +12,9 @@
   "view.zoom.reset": "Ctrl+0",
   "view.zoom.fit_width": "Ctrl+9",
   "page.next": "PgDown",
-  "page.previous": "PgUp"
+  "page.previous": "PgUp",
+  "search.open": "Ctrl+F",
+  "search.next": "F3",
+  "search.previous": "Shift+F3",
+  "search.close": "Escape"
 }

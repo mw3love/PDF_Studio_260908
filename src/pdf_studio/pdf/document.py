@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import fitz
-from PySide6.QtCore import QSizeF
+from PySide6.QtCore import QRectF, QSizeF
 from PySide6.QtGui import QImage, QPixmap
 
 from .render_cache import LRUCache
@@ -65,6 +65,27 @@ class PdfDocument:
 
     def cached(self, index: int) -> QPixmap | None:
         return self._cache.get(index)
+
+    def search_page(self, index: int, query: str) -> list[QRectF]:
+        """페이지 한 쪽에서 문구가 있는 위치의 bbox 목록(pt, page_size_pt와 같은 좌표계).
+
+        PRD §4-5 F4 — 텍스트 PDF 전용(난이도 낮음, search_for가 bbox까지 반환). 스캔본
+        OCR 검색(M6)은 별도 범위."""
+        if not query:
+            return []
+        rects = self._doc[index].search_for(query)
+        return [QRectF(r.x0, r.y0, r.width, r.height) for r in rects]
+
+    def search_document(self, query: str) -> list[tuple[int, QRectF]]:
+        """문서 전체에서 검색 — (페이지 인덱스, bbox) 목록, 페이지 순 그대로.
+
+        PRD §4-5 "검색 범위: 현재 문서 전체" — 다중 문서로의 확장은 범위 밖."""
+        results: list[tuple[int, QRectF]] = []
+        if not query:
+            return results
+        for index in range(self.page_count):
+            results.extend((index, rect) for rect in self.search_page(index, query))
+        return results
 
     def set_evict_callback(self, callback) -> None:
         self._cache.set_on_evict(callback)

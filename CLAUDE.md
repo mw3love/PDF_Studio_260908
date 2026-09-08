@@ -4,13 +4,17 @@
 
 ## 현재 상태 (2026-09-08)
 
-**M0·M1 구현 완료.** 커맨드 레지스트리 + 앱 셸(M0)에 이어 실제 PDF 뷰어(M1 — 렌더 캐시·줌·팬·N2 상태복원)까지 붙었다. `src/pdf_studio/`.
+**M0·M1·M2(검색만) 구현 완료.** 커맨드 레지스트리 + 앱 셸(M0), 실제 PDF 뷰어(M1 — 렌더 캐시·줌·팬·N2 상태복원)에 이어 문구 검색(M2 — 텍스트 PDF 하이라이트+점프)까지 붙었다. `src/pdf_studio/`.
 
-구조: `src/pdf_studio/commands/`(`Command`·`CommandRegistry` — 검색·실행·`QUndoStack` 연동·단축키 바인딩·JSON 로드/저장/충돌감지/기본값복원) · `src/pdf_studio/pdf/`(`PdfDocument` — fitz 래핑, 고정배율 렌더 + `LRUCache`) · `src/pdf_studio/ui/`(`MainWindow`, `CommandPalette`, `PdfViewerWidget` — `QGraphicsView` 연속스크롤 뷰어, `layout.py` — 순수 페이지 배치 계산, 모드별 위젯) · `src/pdf_studio/view_state.py`(N2 — `%APPDATA%\PDF Studio\view_state.json`에 문서별 줌·페이지 저장) · `src/pdf_studio/resources/default_keybindings.json`. 실행은 `python run.py`(리포 루트, `src`를 sys.path에 얹는 얇은 런처).
+구조: `src/pdf_studio/commands/`(`Command`·`CommandRegistry` — 검색·실행·`QUndoStack` 연동·단축키 바인딩·JSON 로드/저장/충돌감지/기본값복원) · `src/pdf_studio/pdf/`(`PdfDocument` — fitz 래핑, 고정배율 렌더 + `LRUCache` + `search_page`/`search_document`) · `src/pdf_studio/ui/`(`MainWindow`, `CommandPalette`, `PdfViewerWidget` — `QGraphicsView` 연속스크롤 뷰어 + 검색 하이라이트/이동, `SearchBar` — Ctrl+F 검색바, `layout.py` — 순수 페이지 배치 계산, 모드별 위젯) · `src/pdf_studio/view_state.py`(N2 — `%APPDATA%\PDF Studio\view_state.json`에 문서별 줌·페이지 저장) · `src/pdf_studio/resources/default_keybindings.json`. 실행은 `python run.py`(리포 루트, `src`를 sys.path에 얹는 얇은 런처).
 
-**검증 상태(M1) — 프록시검증(오프스크린), 마우스 상호작용만 실조건 미확인.** 100쪽 더미 PDF로 열기(0.05초)·가상화(뷰포트 근처 2~7쪽만 렌더)·LRU 캐시 상한(24개, 초과분 자동 축출)·N2 저장/복원 왕복을 스모크 테스트로 확인했고, `PgUp`/`PgDown`·`Ctrl++`/`Ctrl+0` 단축키는 합성 키 이벤트(`QTest.keyClick`)로 **실제 `QShortcut` 경로가 발화하는지까지 확인함**(우려했던 `QGraphicsView` 자체 스크롤 가로채기는 실측상 발생하지 않음 — 스크롤바 값이 정확히 페이지 경계와 일치). **여전히 미확인**: 마우스 드래그 팬의 체감, Ctrl+휠 줌, `Ctrl+O` 파일 열기 대화상자의 실제 클릭 흐름, 실제 화면에서의 렌더 화질 — 이 세션에 데스크톱 GUI 자동화 도구가 없어 사람 손이 필요하다. 다음 세션(또는 사용자)이 실제 PDF로 확인할 것.
+**M2 범위 — 검색만, 썸네일 패널은 뺌 (2026-09-08 사용자 결정).** PRD §9 로드맵엔 "검색+썸네일"이 한 M2로 묶여 있었으나, 둘을 같이 낼 근거가 PRD 본문에 없어(검색=§4-5, 썸네일=§3-3 — 서로 다른 맥락) 시작 전 사용자에게 확인했다. 썸네일 패널은 §3-3 페이지 구성 모드(M3)와 성격이 더 가까우므로 그쪽에서 낸다. PRD §9 로드맵 표의 M2 행도 "검색(텍스트)"로 좁혀 갱신할 것(§9 참조, 아직 표는 이전 문구 그대로 — 다음 문서 손댈 때 정리).
 
-다음은 **M2(검색+썸네일 패널)** — PRD §9 로드맵 참조. PRD를 먼저 읽을 것. §8 전제 2건(게이트웨이 비전 입력·Tesseract 한국어 OCR)은 **모두 실측 검증 완료** — 호출 형식·필수 옵션·정확도 수치가 §8과 §4-5에 있으니 재측정하지 말 것.
+**M2 설계 결정** — 검색 범위는 PRD §4-5 명시대로 "현재 문서 전체"(다중 문서 확장은 범위 밖). 하이라이트는 `_PageSlot.background`(페이지당 배경 rect, 언제나 존재)의 자식 `QGraphicsRectItem`으로 그려 페이지가 아직 래스터화 전이어도 그릴 수 있고, `page.search_for()` bbox와 같은 좌표계(pt, 페이지 로컬)를 그대로 쓴다 — 회전된 페이지에서도 별도 보정 불필요함을 fitz로 실측 확인. 검색바는 읽기 모드 상단에 상시 존재하되 기본 숨김(Ctrl+F 토글), 단축키는 전부 커맨드 레지스트리(`search.open`/`next`/`previous`/`close`)를 거친다. 독립 에이전트 self-review로 실버그 1건 발견해 수정: `search()`가 빈 쿼리로 조기 반환할 때 `search_changed` 신호가 안 나가 상태 라벨("N/M")이 이전 검색 결과로 잔존하고 다음/이전 버튼이 조용히 무반응이 되는 문제 — `clear_search()`가 항상 `search_changed(0,0)`을 발화하도록 고쳤다(`viewer_widget.py`).
+
+**검증 상태(M2) — 프록시검증(오프스크린), 마우스 클릭만 실조건 미확인.** 5쪽 더미 PDF로 `search_document()`(페이지 순서·빈 쿼리·무매치 쿼리)·하이라이트 생성/현재색-일반색 전환/wrap-around·`clear_search()` 상태 리셋·검색↔해제 반복 시 씬 아이템 잔존 없음·아직 렌더 안 된 먼 페이지 결과로 점프 시 픽스맵 렌더까지 확인하는 스모크 테스트 32건을 통과시켰다. `Ctrl+F`/`F3`/`Shift+F3`/`Escape`는 합성 키 이벤트(`QTest.keyClick`)로 실제 `QShortcut` 경로 발화까지 확인(단, offscreen 플랫폼에서 단축키가 발화하려면 `MainWindow.show()`+`activateWindow()`가 필요함을 이번에 확인 — 실제 앱은 `main.py`가 이미 `show()`를 호출하므로 해당 없음). **여전히 미확인**: 검색바 prev/next/× 버튼의 실제 마우스 클릭, 다수 결과(수백 건)에서의 체감 렌더 지연, 실제 화면에서 하이라이트 색상 대비. 다음 세션(또는 사용자)이 실제 PDF로 확인할 것.
+
+다음은 **M3(페이지 구성 모드)** — PRD §9 로드맵 참조(§9 M2 행 문구 갱신도 이때 같이). §8 전제 2건(게이트웨이 비전 입력·Tesseract 한국어 OCR)은 **모두 실측 검증 완료** — 호출 형식·필수 옵션·정확도 수치가 §8과 §4-5에 있으니 재측정하지 말 것.
 
 **UI 시안 베이크오프 완료 — §3-1·§3-3 확정** (2026-09-08). 모드 전환 = **A1(좌측 아이콘 레일)**, 페이지 구성 = **좌측 세로 리스트(폭 가변) + 메인 캔버스 확대 미리보기**(메인영역 그리드 방식 폐기), 삽입 드롭존 = **캐럿**(외부 탐색기 드래그·우클릭 삽입 메뉴 병행), 다중선택 = **체크박스**, 강조색 = **코랄**(1차값 `#da7756` — M0에서 이미 스타일에 반영, 정확한 hex는 화면으로 최종 확인 필요 — 근거·탈락 후보는 `~/.claude/design-system/projects/pdf-studio.md`).
 
