@@ -5,19 +5,25 @@ from pathlib import Path
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QIcon, QPixmap, QUndoStack
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QFileDialog,
+    QHBoxLayout,
+    QInputDialog,
     QLabel,
     QListWidget,
     QListWidgetItem,
     QMenu,
     QSplitter,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
 from ..commands import CommandRegistry
+from ..commands.annotation_commands import AddAnnotationCommand, DeleteAnnotationCommand
 from ..commands.page_commands import DeletePageCommand, InsertPagesCommand, MovePageCommand, RotatePageCommand
 from ..pdf import PdfOpenError, classify_insertable
+from ..pdf.document import ANNOTATION_KIND_LABELS, AnnotationEntry
 from .page_list_widget import PageListWidget
 from .search_bar import SearchBar
 from .viewer_widget import PdfViewerWidget
@@ -69,6 +75,12 @@ class ReadModeWidget(QWidget):
     def open_document(self, path: Path) -> None:
         self.viewer.open_document(path)
 
+    def reclaim_viewer(self) -> None:
+        """주석 모드(M4)가 캔버스로 빌려 갔던 뷰어를 되찾는다 — addWidget은 이미 다른
+        레이아웃에 속한 위젯도 재부모지정해 옮겨 준다(Qt 표준 동작), 순서는 원래대로
+        맨 뒤(검색바·빈 상태 라벨 다음)."""
+        self.layout().addWidget(self.viewer)
+
     def open_search(self) -> None:
         self.search_bar.show()
         self.search_bar.focus_input()
@@ -82,28 +94,192 @@ class ReadModeWidget(QWidget):
         self.viewer.search(query)
 
 
-class AnnotateModeWidget(QWidget):
-    """주석 모드 — 좌측 주석 목록 패널(PRD §3-1). 실제 목록·주석 도구는 M4에서 붙인다."""
+ANNOTATE_TOOLS: list[tuple[str | None, str, str]] = [
+    # (draw_tool_id|None(팬/선택), 버튼 라벨, command_id)
+    (None, "선택", "annotate.tool.select"),
+    ("highlight", "하이라이트", "annotate.tool.highlight"),
+    ("underline", "밑줄", "annotate.tool.underline"),
+    ("strikeout", "취소선", "annotate.tool.strikeout"),
+    ("ink", "잉크", "annotate.tool.ink"),
+    ("shape", "도형", "annotate.tool.shape"),
+    ("freetext", "텍스트 상자", "annotate.tool.freetext"),
+    ("note", "메모", "annotate.tool.note"),
+]
 
-    def __init__(self, parent: QWidget | None = None):
+
+class AnnotateModeWidget(QWidget):
+    """주석 모드 — 좌측 주석 목록 패널 + 캔버스(PRD §3-1, §4-7 F6, M4).
+
+    캔버스는 별도 뷰어를 새로 만들지 않고 읽기 모드가 쓰는 PdfViewerWidget 인스턴스를
+    그대로 빌려 쓴다(MainWindow._switch_mode가 모드 전환 시 이 위젯의 canvas_host로
+    reparent) — 문서 인스턴스뿐 아니라 스크롤·줌 상태까지 읽기 모드와 완전히 같아야
+    "읽으면서 마크업"이 자연스럽기 때문(M1의 팬·줌·가상화 코드를 그대로 재사용하는
+    이유이기도 하다). PdfDocument 인스턴스 공유는 M3(ComposeModeWidget)와 같은 원칙."""
+
+    def __init__(
+        self,
+        registry: CommandRegistry,
+        undo_stack: QUndoStack,
+        viewer: PdfViewerWidget,
+        parent: QWidget | None = None,
+    ):
         super().__init__(parent)
+        self._registry = registry
+        self._undo_stack = undo_stack
+        self._viewer = viewer
+
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
 
         splitter = QSplitter(Qt.Orientation.Horizontal, self)
 
-        panel = QListWidget(splitter)
-        panel.addItem(QListWidgetItem("주석 목록 (M4에서 구현)"))
-        splitter.addWidget(panel)
+        self.panel = QListWidget(splitter)
+        self.panel.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.panel.customContextMenuRequested.connect(self._on_panel_context_menu)
+        self.panel.itemClicked.connect(self._on_item_clicked)
+        splitter.addWidget(self.panel)
 
-        canvas = QLabel("주석 캔버스", splitter)
-        canvas.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        splitter.addWidget(canvas)
+        self.canvas_host = QWidget(splitter)
+        self._canvas_layout = QVBoxLayout(self.canvas_host)
+        self._canvas_layout.setContentsMargins(0, 0, 0, 0)
+        self._canvas_layout.setSpacing(0)
+        self._canvas_layout.addWidget(self._build_toolbar())
+        splitter.addWidget(self.canvas_host)
 
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
-        splitter.setSizes([220, 600])
+        splitter.setSizes([260, 700])
         layout.addWidget(splitter)
+
+        viewer.document_opened.connect(lambda _c: self._refresh_list())
+        viewer.document_changed.connect(lambda _c: self._refresh_list())
+        viewer.annotation_gesture_completed.connect(self._on_gesture_completed)
+
+    def _build_toolbar(self) -> QWidget:
+        bar = QWidget(self)
+        bar_layout = QHBoxLayout(bar)
+        bar_layout.setContentsMargins(6, 6, 6, 6)
+        bar_layout.setSpacing(4)
+
+        self._tool_group = QButtonGroup(self)
+        self._tool_group.setExclusive(True)
+        self._tool_buttons: dict[str | None, QToolButton] = {}
+        for tool_id, label, command_id in ANNOTATE_TOOLS:
+            button = QToolButton(bar)
+            button.setText(label)
+            button.setCheckable(True)
+            # 위젯이 동작을 직접 박지 않고 레지스트리만 거친다 — mode rail과 같은 원칙.
+            button.clicked.connect(lambda _checked, cid=command_id: self._registry.execute(cid))
+            self._tool_group.addButton(button)
+            self._tool_buttons[tool_id] = button
+            bar_layout.addWidget(button)
+        bar_layout.addStretch(1)
+        self._tool_buttons[None].setChecked(True)
+        return bar
+
+    # ---- 모드 전환(MainWindow가 호출) ----
+
+    def attach_viewer(self) -> None:
+        """뷰어를 이 모드의 캔버스로 끌어온다(재부모지정, PdfViewerWidget은 하나뿐)."""
+        self._canvas_layout.addWidget(self._viewer)
+        self._refresh_list()
+
+    # ---- 도구 선택 ----
+
+    def set_tool(self, tool: str | None) -> None:
+        self._viewer.set_draw_tool(tool)
+        button = self._tool_buttons.get(tool)
+        if button is not None:
+            button.setChecked(True)
+
+    # ---- 목록 패널 ----
+
+    def _refresh_list(self) -> None:
+        self.panel.clear()
+        document = self._viewer.document
+        if document is None:
+            return
+        for entry in document.list_annotations():
+            label = f"{entry.page_index + 1}쪽 · {ANNOTATION_KIND_LABELS.get(entry.kind, entry.kind)}"
+            if entry.content:
+                first_line = entry.content.splitlines()[0][:24]
+                label += f" · {first_line}"
+            item = QListWidgetItem(label)
+            item.setData(Qt.ItemDataRole.UserRole, entry)
+            self.panel.addItem(item)
+
+    def _select_in_list(self, page_index: int, annotation_id: str | None) -> None:
+        if annotation_id is None:
+            return
+        for row in range(self.panel.count()):
+            item = self.panel.item(row)
+            entry: AnnotationEntry = item.data(Qt.ItemDataRole.UserRole)
+            if entry.page_index == page_index and entry.annotation_id == annotation_id:
+                self.panel.setCurrentItem(item)
+                return
+
+    def _on_item_clicked(self, item: QListWidgetItem) -> None:
+        entry: AnnotationEntry = item.data(Qt.ItemDataRole.UserRole)
+        self._viewer.reveal_rect(entry.page_index, entry.rect)
+
+    def _on_panel_context_menu(self, pos) -> None:
+        item = self.panel.itemAt(pos)
+        if item is None:
+            return
+        self.panel.setCurrentItem(item)
+        menu = QMenu(self)
+        command = self._registry.get("annotate.delete")
+        action = menu.addAction(command.title)
+        action.triggered.connect(lambda _checked=False: self._registry.execute("annotate.delete"))
+        menu.exec(self.panel.viewport().mapToGlobal(pos))
+
+    # ---- 커맨드 콜백이 호출하는 실제 동작 ----
+
+    def has_selected_annotation(self) -> bool:
+        return self.panel.currentItem() is not None
+
+    def delete_selected(self) -> None:
+        item = self.panel.currentItem()
+        document = self._viewer.document
+        if item is None or document is None:
+            return
+        entry: AnnotationEntry = item.data(Qt.ItemDataRole.UserRole)
+        command = DeleteAnnotationCommand(
+            document,
+            entry.page_index,
+            entry.annotation_id,
+            entry.kind,
+            entry.geometry,
+            entry.content,
+            self._on_mutation,
+        )
+        self._undo_stack.push(command)
+
+    def _on_gesture_completed(self, kind: str, page_index: int, geometry: object) -> None:
+        """캔버스 드래그/클릭 제스처가 끝났을 때(PdfViewerWidget.annotation_gesture_completed).
+        freetext·메모는 내용을 먼저 물어본다 — 취소하면 아무것도 만들지 않는다."""
+        document = self._viewer.document
+        if document is None:
+            return
+        content = ""
+        if kind == "freetext":
+            text, ok = QInputDialog.getMultiLineText(self, "텍스트 상자", "내용:")
+            if not ok:
+                return
+            content = text
+        elif kind == "note":
+            text, ok = QInputDialog.getMultiLineText(self, "메모", "내용:")
+            if not ok:
+                return
+            content = text
+        command = AddAnnotationCommand(document, page_index, kind, geometry, content, self._on_mutation)
+        self._undo_stack.push(command)
+        # PRD §4-7 미세규칙 — 새로 만든 주석 자동 선택.
+        self._select_in_list(page_index, command.annotation_id)
+
+    def _on_mutation(self) -> None:
+        self._viewer.render_annotations()
+        self._refresh_list()
 
 
 class ComposeModeWidget(QWidget):

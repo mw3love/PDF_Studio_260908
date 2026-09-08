@@ -313,7 +313,7 @@ messages[0].content = [
 | M1 ✓ | 뷰어 코어 (렌더 캐시·줌·팬·N2 상태복원) — `src/pdf_studio/pdf/`, `ui/viewer_widget.py` | 100쪽 문서 스크롤 끊김 없음(프록시검증: 오프스크린 100쪽 최초표시 0.05초·가상화로 2~7쪽만 렌더·N2 왕복 확인. 단축키는 `QTest.keyClick` 합성 이벤트로 실제 발화까지 확인. 실조건 — 마우스 드래그 팬·휠 줌·실제 스크롤 프레임감 — 미확인) |
 | M2 ✓ | 검색(텍스트) — `src/pdf_studio/pdf/document.py`, `ui/viewer_widget.py`, `ui/search_bar.py` | 문구 검색 → 하이라이트 → 점프(프록시검증, 마우스 클릭만 미확인) |
 | M3 ✓ | 페이지 구성 모드 (삽입 드롭존·순서변경·회전) **+ 썸네일 패널**(M2에서 이동 — 아래 참조) — `src/pdf_studio/pdf/document.py`, `commands/page_commands.py`, `ui/page_list_widget.py`, `ui/mode_widgets.py` | 페이지 사이 PDF 삽입이 드래그로 됨(프록시검증: 실제 위젯 지오메트리로 드롭 위치 계산 확인, 마우스 드래그 제스처 자체는 미확인) |
-| M4 | 주석 + Undo 스택 | 하이라이트·메모 후 저장·재열람 일치 |
+| M4 ✓ | 주석 + Undo 스택 — `src/pdf_studio/pdf/document.py`, `commands/annotation_commands.py`, `ui/viewer_widget.py`, `ui/mode_widgets.py` | 하이라이트·메모 후 저장·재열람 일치(실제 파일 I/O로 왕복 검증) |
 | M5 | 오버레이 자산 (사인 추출·배치) | 사인 사진 → 투명 PNG → 배치·저장 |
 | M6a | OCR 텍스트(게이트웨이 비전) | 스캔본에서 문구 검색 → 해당 페이지로 점프 |
 | M6b | OCR bbox(Tesseract, 선택 설치) | 검색 결과 하이라이트 + 투명 텍스트 레이어 |
@@ -345,6 +345,14 @@ messages[0].content = [
 - **fitz `move_page` 규약 보정**: `fitz.Document.move_page(pno, to)`는 "to 위치에 있던 페이지 앞에 넣는다"는 규약이라 원소를 뺀 뒤의 인덱스 밀림이 반영 안 돼 있다. `PdfDocument.move_page(from_index, to_index)`는 더 직관적인 `list.insert` 규약(뺀 다음 그 자리에 넣는 최종 위치 기준)으로 보정해서 노출한다 — 5쪽 문서로 모든 (from, to) 조합을 대조해 실측 검증(undo도 두 인자를 바꿔 호출하는 것만으로 정확히 복원됨을 exhaustive하게 확인).
 - **`PageListWidget` 드롭 처리는 Qt 기본 `InternalMove` 대신 전량 오버라이드**: `rowsMoved` 시그널의 `destinationRow`가 이동 방향에 따라 다르게 해석되는 Qt의 잘 알려진 함정이라, `dropEvent`를 통째로 오버라이드해 위치를 직접 계산하고 실제 데이터 변경은 신호(`reorder_requested`/`files_dropped`)로 올려보낸다. 드롭 위치 판정(`_resolve_drop_index`)은 처음엔 `dropIndicatorPosition()`을 썼다가, 그 값이 살아있는 `QDrag` 세션 중 반복 `dragMoveEvent`로만 갱신되는 내부 상태라 헤드리스 합성 이벤트로는 재현이 안 됨을 실측으로 확인하고 `indexAt()`+`visualRect()` 직접 비교로 바꿨다 — 오프스크린에서도 실제 위젯 지오메트리로 검증 가능해짐.
 - **미확인 남은 부분**: 실제 마우스로 파일을 끌어다 놓는 제스처 자체(Qt `QDrag`는 헤드리스에서 재현 불가 — `dropEvent`의 `event.source() is self` 내부/외부 분기 자체는 코드 리뷰로만 확인), `QFileDialog` 취소 동작(코드 리딩으로만 확인), 수백 쪽 문서의 썸네일 전체 렌더 체감 지연.
+
+`[M4 설계 결정 — 확정 (2026-09-08)]`
+- **저장 방식**: `PdfDocument.save()`는 열었던 경로에 `doc.save(path, incremental=True)`로 변경분만 append한다. 실측(Windows, fitz 1.28.0): 열려 있는 파일을 통째로 다시 써서 `os.replace`로 교체하면 `PermissionError`가 나지만(다른 프로세스가 잠근 것으로 취급), incremental 저장은 같은 파일 핸들에 쓰기만 하므로 이 문제가 없다. 구조 편집(삽입/삭제/순서변경/회전) 뒤에도 incremental 저장이 되는 것도 실측 확인. 드물게 실패하면 close+임시파일저장+`os.replace`+reopen 경로로 폴백(그 폴백마저 `os.replace`에서 실패할 경우 최소한 임시파일에서라도 다시 열어 앱이 "닫힌 문서" 상태로 죽지 않게 함). `save_as(new_path)`는 incremental이 "열었던 바로 그 파일"에만 되므로(실측: `ValueError('incremental needs original file')`) 매번 전체 저장 후 그 경로로 다시 연다 — `PdfDocument` 객체 자체는 유지해(속만 바꿔치기) 기존 `QUndoCommand`들의 참조가 끊기지 않는다.
+- **주석 식별자 = xref 아님, PDF `/NM`**: xref 기반으로 처음 구현했다가 self-review에서 실제 크래시를 재현했다 — "주석 추가 → 그 페이지 삭제(M3) → undo(페이지 복원) → 다시 undo(주석 추가 취소)" 순서에서 `DeletePageCommand.undo()`가 페이지를 `insert_pdf`로 복사해 되살릴 때 주석은 함께 돌아오지만 xref가 새로 매겨져, 원래 xref로 삭제하려던 undo가 "그 페이지의 주석이 아님" 예외로 죽었다. `annot.set_name(uuid4)`으로 심는 `/NM`은 이 페이지-복사를 그대로 통과함을 실측 확인해 식별자를 통째로 교체 — 단순 크래시 회피가 아니라 undo/redo 전체 왕복이 원래 상태로 정확히 돌아오는 것까지 재검증함. `move_page`/`rotate_page`는 페이지를 바이트로 복사하지 않으므로 애초에 영향 없음(별도 확인).
+- **렌더 캐시는 `annots=False`로 래스터화**: fitz `get_pixmap()` 기본값(`annots=True`)을 그대로 두면 주석 추가 후 캐시가 비워져 재렌더될 때 픽스맵에도 주석이 구워져, 대화형 오버레이(뷰어가 즉시 반영을 위해 따로 그리는 것)와 겹쳐 이중으로 그려진다. 오버레이가 이 앱이 만든 7종뿐 아니라 인식 못 하는 외부 주석 타입까지 전부(회색 등 일반 스타일로) 그려서 "픽스맵엔 안 구워짐=화면에서 사라짐" 회귀를 막는다.
+- **캔버스는 뷰어 인스턴스를 공유**: 새 `PdfViewerWidget`을 만들지 않고 읽기 모드의 것을 그대로 빌려 쓴다(`MainWindow._switch_mode`가 모드 전환 시 reparent) — 문서 인스턴스뿐 아니라 스크롤·줌 상태까지 모드 간에 같아야 하고, M1의 팬·줌·가상화를 재사용하기 위함. 이탈 시 도구를 반드시 해제(`set_draw_tool(None)`)한다 — 안 그러면 NoDrag 상태로 다른 모드에 들어가 팬이 막힌다.
+- **스코프 확인(사용자, 착수 전)**: N3(자동 복구 저장) 포함 / 도구모음 UI는 베이크오프 없이 간단히 결정. §4-7 미세규칙 중 "선택한 텍스트를 마크업 주석 팝업에 자동 복사"는 범위에서 뺐다 — 이 앱에 PDF 텍스트 드래그-선택 기능 자체가 아직 없어(검색과는 별개 기능) 절반만 만들 근거가 없었다.
+- **미확인 남은 부분**: 실제 마우스 드래그 제스처의 손맛(Qt 헤드리스에서 재현 불가), `QInputDialog`로 실제 타이핑, N3 자동저장의 5분 대기 자체(로직은 `_autosave_tick()` 직접 호출로 검증, 타이머가 그걸 5분마다 부르는 것은 Qt 표준 동작), 대용량 문서에서 자동저장으로 인한 UI 끊김.
 
 ---
 

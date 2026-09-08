@@ -7,6 +7,8 @@
   "edit.redo": "Ctrl+Y",
   "demo.counter.increment": "Ctrl+Shift+D",
   "file.open": "Ctrl+O",
+  "file.save": "Ctrl+S",
+  "file.save_as": "Ctrl+Shift+S",
   "view.zoom.in": "Ctrl++",
   "view.zoom.out": "Ctrl+-",
   "view.zoom.reset": "Ctrl+0",
