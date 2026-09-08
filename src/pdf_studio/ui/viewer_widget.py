@@ -53,6 +53,7 @@ class PdfViewerWidget(QGraphicsView):
     zoom_changed = Signal(float)
     page_changed = Signal(int)
     document_opened = Signal(int)  # page_count
+    document_changed = Signal(int)  # page_count — 같은 문서가 구조 변경(M3 삽입/삭제/이동/회전)된 뒤
     open_failed = Signal(str)  # 에러 메시지
     search_changed = Signal(int, int)  # (현재 결과 번호(1-based, 없으면 0), 전체 결과 수)
 
@@ -107,6 +108,35 @@ class PdfViewerWidget(QGraphicsView):
             self._update_visible_pages()
 
         self.document_opened.emit(document.page_count)
+
+    @property
+    def document(self) -> PdfDocument | None:
+        """M3 페이지 구성 모드가 같은 문서 인스턴스(메모리상 편집 상태 포함)를 공유해 읽는 자리."""
+        return self._document
+
+    def reload_after_mutation(self) -> None:
+        """구조 변경(삽입/삭제/순서변경/회전) 후 레이아웃을 문서 현재 상태로 다시 계산한다.
+
+        open_document와 달리 파일을 다시 읽지 않는다 — PdfDocument는 이미 메모리에서
+        변경된 상태이고(아직 디스크에 저장 안 됨), 여기서 하는 일은 그 상태를 화면
+        레이아웃(_layouts/_slots)에 반영하는 것뿐이다. 검색 결과의 페이지 인덱스는
+        구조 변경으로 더 이상 유효하지 않으므로 항상 닫는다."""
+        if self._document is None:
+            return
+        self.clear_search()
+        sizes = [self._document.page_size_pt(i) for i in range(self._document.page_count)]
+        self._layouts, total_height, max_width = compute_page_layout(sizes, PAGE_SPACING)
+
+        self._scene.clear()
+        self._slots = []
+        for layout in self._layouts:
+            x_offset = (max_width - layout.width) / 2.0
+            self._slots.append(_PageSlot(layout, self._scene, x_offset))
+        self._scene.setSceneRect(0, 0, max_width, max(total_height, 1.0))
+
+        self._current_page = max(0, min(self._current_page, self._document.page_count - 1))
+        self.go_to_page(self._current_page)
+        self.document_changed.emit(self._document.page_count)
 
     def close_document(self) -> None:
         if self._document is None:

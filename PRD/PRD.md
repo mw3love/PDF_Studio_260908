@@ -312,7 +312,7 @@ messages[0].content = [
 | M0 ✓ | 커맨드 레지스트리 + 앱 셸(모드 3개 전환) — `src/pdf_studio/` | 팔레트에서 더미 명령 실행됨(프록시검증, 실조건 미확인) |
 | M1 ✓ | 뷰어 코어 (렌더 캐시·줌·팬·N2 상태복원) — `src/pdf_studio/pdf/`, `ui/viewer_widget.py` | 100쪽 문서 스크롤 끊김 없음(프록시검증: 오프스크린 100쪽 최초표시 0.05초·가상화로 2~7쪽만 렌더·N2 왕복 확인. 단축키는 `QTest.keyClick` 합성 이벤트로 실제 발화까지 확인. 실조건 — 마우스 드래그 팬·휠 줌·실제 스크롤 프레임감 — 미확인) |
 | M2 ✓ | 검색(텍스트) — `src/pdf_studio/pdf/document.py`, `ui/viewer_widget.py`, `ui/search_bar.py` | 문구 검색 → 하이라이트 → 점프(프록시검증, 마우스 클릭만 미확인) |
-| M3 | 페이지 구성 모드 (삽입 드롭존·순서변경·회전) **+ 썸네일 패널**(M2에서 이동 — 아래 참조) | 페이지 사이 PDF 삽입이 드래그로 됨 |
+| M3 ✓ | 페이지 구성 모드 (삽입 드롭존·순서변경·회전) **+ 썸네일 패널**(M2에서 이동 — 아래 참조) — `src/pdf_studio/pdf/document.py`, `commands/page_commands.py`, `ui/page_list_widget.py`, `ui/mode_widgets.py` | 페이지 사이 PDF 삽입이 드래그로 됨(프록시검증: 실제 위젯 지오메트리로 드롭 위치 계산 확인, 마우스 드래그 제스처 자체는 미확인) |
 | M4 | 주석 + Undo 스택 | 하이라이트·메모 후 저장·재열람 일치 |
 | M5 | 오버레이 자산 (사인 추출·배치) | 사인 사진 → 투명 PNG → 배치·저장 |
 | M6a | OCR 텍스트(게이트웨이 비전) | 스캔본에서 문구 검색 → 해당 페이지로 점프 |
@@ -335,6 +335,16 @@ messages[0].content = [
 - **하이라이트를 배경의 자식으로**: `PdfViewerWidget`의 `_PageSlot.background`(페이지당 항상 존재하는 배경 rect)의 자식 `QGraphicsRectItem`으로 하이라이트를 그린다. 픽스맵(`pixmap_item`)의 형제이지 자식이 아니므로 픽스맵의 축소 스케일(`1/RENDER_SCALE_FACTOR`)과 무관하고, 페이지가 아직 렌더(래스터화)되지 않은 상태에서도 하이라이트만 먼저 그릴 수 있다 — 실제 화면 표시는 결과로 스크롤할 때 기존 가상화 경로(M1의 `_update_visible_pages`)가 그대로 처리한다.
 - **커맨드 4개**: `search.open`(Ctrl+F) · `search.next`(F3) · `search.previous`(Shift+F3) · `search.close`(Escape). M0·M1과 같은 원칙대로 전부 `CommandRegistry`를 거친다.
 - **self-review에서 발견·수정한 버그**: `PdfViewerWidget.search()`가 빈 쿼리(검색어를 전부 지웠을 때)로 조기 반환하는 경로에서 `search_changed` 신호를 안 냈다 — `SearchBar`의 "N/M" 상태 라벨이 직전 검색 결과 그대로 남고, 그 상태에서 다음/이전 버튼을 눌러도 조용히 아무 일도 안 일어났다(실제 검색 결과는 이미 비어 있으므로). `clear_search()`가 호출될 때마다(빈 쿼리 조기 반환 경로 포함) 항상 `search_changed(0, 0)`을 발화하도록 고쳐 해결.
+
+`[M3 설계 결정 — 확정 (2026-09-08)]`
+- **저장은 범위 밖**: M3는 `PdfDocument`가 감싼 fitz 문서를 메모리에서 그 자리에 편집만 한다(디스크 반영 없음) — §9 완료 기준이 "삽입이 드래그로 됨"이지 저장이 아니고, 로드맵 표에서 "저장·재열람 일치"가 처음 완료 기준으로 나오는 건 M4다.
+- **문서 인스턴스 공유**: 읽기 모드(`ReadModeWidget`)와 페이지 구성 모드가 같은 `PdfDocument` 인스턴스를 공유한다(`ComposeModeWidget`이 `PdfViewerWidget.document` 프로퍼티로 접근). 구조 변경(삽입/삭제/회전/순서변경) 후에는 파일을 다시 열지 않고 `PdfViewerWidget.reload_after_mutation()`이 레이아웃만 다시 계산하며, 새 시그널 `document_changed`로 두 모드가 함께 새로고침된다.
+- **썸네일 캐시 공유**: M1의 `PdfDocument.render()` 캐시(`LRUCache`)를 그대로 쓴다 — M1에서 "강제 아님"이라고 적어둔 옵션을 채택. `ensure_cache_capacity()`가 "한 배치가 통째로 캐시에 들어가게 상한을 키운다"를 이미 검증해뒀으므로(같은-배치 자기축출 방지) 썸네일 전체를 한 번에 렌더해도 캐시 스래싱이 없다.
+- **삽입 지원 형식**: PDF·이미지(`.png/.jpg/.jpeg/.bmp/.tif/.tiff`)만 지원. HWP는 §9 로드맵상 M7(변환 이식) 범위라 M3에서는 드롭해도 무시하고 상태바에 안내만 한다(`PdfDocument.classify_insertable()`). 이미지는 150dpi 가정으로 픽셀 크기를 pt로 환산해 새 페이지를 만든다(`IMAGE_PAGE_DPI`) — 원본 dpi 메타데이터를 신뢰하지 않는 쪽을 택함.
+- **삭제 가드**: 마지막 한 페이지는 삭제할 수 없다(빈 문서 상태 자체를 만들지 않음 — PRD 로드맵 인계 메모에서 지정한 극단 케이스 가드).
+- **fitz `move_page` 규약 보정**: `fitz.Document.move_page(pno, to)`는 "to 위치에 있던 페이지 앞에 넣는다"는 규약이라 원소를 뺀 뒤의 인덱스 밀림이 반영 안 돼 있다. `PdfDocument.move_page(from_index, to_index)`는 더 직관적인 `list.insert` 규약(뺀 다음 그 자리에 넣는 최종 위치 기준)으로 보정해서 노출한다 — 5쪽 문서로 모든 (from, to) 조합을 대조해 실측 검증(undo도 두 인자를 바꿔 호출하는 것만으로 정확히 복원됨을 exhaustive하게 확인).
+- **`PageListWidget` 드롭 처리는 Qt 기본 `InternalMove` 대신 전량 오버라이드**: `rowsMoved` 시그널의 `destinationRow`가 이동 방향에 따라 다르게 해석되는 Qt의 잘 알려진 함정이라, `dropEvent`를 통째로 오버라이드해 위치를 직접 계산하고 실제 데이터 변경은 신호(`reorder_requested`/`files_dropped`)로 올려보낸다. 드롭 위치 판정(`_resolve_drop_index`)은 처음엔 `dropIndicatorPosition()`을 썼다가, 그 값이 살아있는 `QDrag` 세션 중 반복 `dragMoveEvent`로만 갱신되는 내부 상태라 헤드리스 합성 이벤트로는 재현이 안 됨을 실측으로 확인하고 `indexAt()`+`visualRect()` 직접 비교로 바꿨다 — 오프스크린에서도 실제 위젯 지오메트리로 검증 가능해짐.
+- **미확인 남은 부분**: 실제 마우스로 파일을 끌어다 놓는 제스처 자체(Qt `QDrag`는 헤드리스에서 재현 불가 — `dropEvent`의 `event.source() is self` 내부/외부 분기 자체는 코드 리뷰로만 확인), `QFileDialog` 취소 동작(코드 리딩으로만 확인), 수백 쪽 문서의 썸네일 전체 렌더 체감 지연.
 
 ---
 

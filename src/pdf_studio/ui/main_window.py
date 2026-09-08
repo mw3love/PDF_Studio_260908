@@ -171,6 +171,65 @@ class MainWindow(QMainWindow):
                 category="search",
             )
         )
+        # 페이지 구성 모드(M3) — 콜백은 undoable=True로 등록하지 않는다: 삽입은 파일
+        # 대화상자를 여는데 사용자가 취소할 수 있고, execute()의 undoable=True 경로는
+        # "콜백이 항상 QUndoCommand를 반환한다"를 전제하기 때문이다(취소=None을 프로그래머
+        # 실수와 구분할 수 없음). 그래서 compose_view가 직접 undo_stack에 push한다 —
+        # registry.execute()가 대신 push해줄 필요가 없을 뿐, undo는 그대로 된다.
+        self.registry.register(
+            Command(
+                id="page.insert.above",
+                title="이 페이지 위에 삽입",
+                callback=lambda: self.compose_view.insert_above(),
+                category="page",
+                is_enabled=lambda: self.compose_view.has_context_target(),
+            )
+        )
+        self.registry.register(
+            Command(
+                id="page.insert.below",
+                title="이 페이지 아래에 삽입",
+                callback=lambda: self.compose_view.insert_below(),
+                category="page",
+                is_enabled=lambda: self.compose_view.has_context_target(),
+            )
+        )
+        self.registry.register(
+            Command(
+                id="page.rotate.cw",
+                title="90° 시계방향 회전",
+                callback=lambda: self.compose_view.rotate_context(90),
+                category="page",
+                is_enabled=lambda: self.compose_view.has_context_target(),
+            )
+        )
+        self.registry.register(
+            Command(
+                id="page.rotate.ccw",
+                title="90° 반시계방향 회전",
+                callback=lambda: self.compose_view.rotate_context(-90),
+                category="page",
+                is_enabled=lambda: self.compose_view.has_context_target(),
+            )
+        )
+        self.registry.register(
+            Command(
+                id="page.rotate.180",
+                title="180° 회전",
+                callback=lambda: self.compose_view.rotate_context(180),
+                category="page",
+                is_enabled=lambda: self.compose_view.has_context_target(),
+            )
+        )
+        self.registry.register(
+            Command(
+                id="page.delete",
+                title="삭제",
+                callback=lambda: self.compose_view.delete_context(),
+                category="page",
+                is_enabled=lambda: self.compose_view.has_context_target(),
+            )
+        )
         self.registry.register(
             Command(
                 id="app.mode.read",
@@ -247,7 +306,9 @@ class MainWindow(QMainWindow):
         self.read_view.viewer.document_opened.connect(lambda _c: self._refresh_status())
         self.stack.addWidget(self.read_view)
         self.stack.addWidget(AnnotateModeWidget())
-        self.stack.addWidget(ComposeModeWidget())
+        self.compose_view = ComposeModeWidget(self.registry, self.undo_stack, self.read_view.viewer)
+        self.compose_view.action_failed.connect(lambda msg: self.statusBar().showMessage(msg, 4000))
+        self.stack.addWidget(self.compose_view)
         root.addWidget(self.stack, 1)
 
         self.setCentralWidget(central)
