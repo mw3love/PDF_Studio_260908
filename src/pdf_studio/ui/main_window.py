@@ -3,9 +3,10 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QUndoCommand, QUndoStack
+from PySide6.QtGui import QCloseEvent, QUndoCommand, QUndoStack
 from PySide6.QtWidgets import (
     QButtonGroup,
+    QFileDialog,
     QHBoxLayout,
     QMainWindow,
     QStackedWidget,
@@ -71,6 +72,68 @@ class MainWindow(QMainWindow):
                 title="명령 팔레트 열기",
                 callback=self._open_palette,
                 category="app",
+            )
+        )
+        self.registry.register(
+            Command(
+                id="file.open",
+                title="PDF 열기",
+                callback=self._open_file,
+                category="file",
+            )
+        )
+        self.registry.register(
+            Command(
+                id="view.zoom.in",
+                title="확대",
+                callback=lambda: self.read_view.viewer.zoom_in(),
+                category="view",
+                is_enabled=self._has_document,
+            )
+        )
+        self.registry.register(
+            Command(
+                id="view.zoom.out",
+                title="축소",
+                callback=lambda: self.read_view.viewer.zoom_out(),
+                category="view",
+                is_enabled=self._has_document,
+            )
+        )
+        self.registry.register(
+            Command(
+                id="view.zoom.reset",
+                title="줌 100%",
+                callback=lambda: self.read_view.viewer.zoom_reset(),
+                category="view",
+                is_enabled=self._has_document,
+            )
+        )
+        self.registry.register(
+            Command(
+                id="view.zoom.fit_width",
+                title="너비에 맞춤",
+                callback=lambda: self.read_view.viewer.fit_width(),
+                category="view",
+                is_enabled=self._has_document,
+            )
+        )
+        self.registry.register(
+            Command(
+                id="page.next",
+                title="다음 페이지",
+                callback=lambda: self.read_view.viewer.next_page(),
+                category="page",
+                is_enabled=self._has_document,
+            )
+        )
+        self.registry.register(
+            Command(
+                id="page.previous",
+                title="이전 페이지",
+                callback=lambda: self.read_view.viewer.previous_page(),
+                category="page",
+                is_enabled=self._has_document,
             )
         )
         self.registry.register(
@@ -143,7 +206,11 @@ class MainWindow(QMainWindow):
         root.addWidget(self._build_mode_rail())
 
         self.stack = QStackedWidget(central)
-        self.stack.addWidget(ReadModeWidget())
+        self.read_view = ReadModeWidget()
+        self.read_view.viewer.zoom_changed.connect(lambda _z: self._refresh_status())
+        self.read_view.viewer.page_changed.connect(lambda _p: self._refresh_status())
+        self.read_view.viewer.document_opened.connect(lambda _c: self._refresh_status())
+        self.stack.addWidget(self.read_view)
         self.stack.addWidget(AnnotateModeWidget())
         self.stack.addWidget(ComposeModeWidget())
         root.addWidget(self.stack, 1)
@@ -186,7 +253,29 @@ class MainWindow(QMainWindow):
         if button is not None:
             button.setChecked(True)
 
+    def _open_file(self) -> None:
+        path, _filter = QFileDialog.getOpenFileName(self, "PDF 열기", "", "PDF (*.pdf)")
+        if not path:
+            return
+        self._switch_mode(0)
+        self.read_view.open_document(Path(path))
+
+    def _has_document(self) -> bool:
+        return self.read_view.viewer.page_count > 0
+
     def _refresh_status(self) -> None:
+        viewer = self.read_view.viewer
+        if viewer.page_count > 0:
+            doc_status = (
+                f"{viewer.current_page + 1}/{viewer.page_count}쪽  "
+                f"줌 {round(viewer.zoom * 100)}%  |  "
+            )
+        else:
+            doc_status = ""
         self.statusBar().showMessage(
-            f"데모 카운터: {self.demo_counter}  (undo 스택 크기: {self.undo_stack.count()})"
+            f"{doc_status}데모 카운터: {self.demo_counter}  (undo 스택 크기: {self.undo_stack.count()})"
         )
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        self.read_view.viewer.close_document()
+        super().closeEvent(event)

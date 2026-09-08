@@ -4,11 +4,13 @@
 
 ## 현재 상태 (2026-09-08)
 
-**M0 구현 완료(코드 첫 커밋).** 커맨드 레지스트리 + 앱 셸(모드 3개 전환 골격)이 `src/pdf_studio/`에 있다. 완료 기준("팔레트에서 더미 명령 실행됨")은 오프스크린 스모크 테스트로 프록시검증했고, `python run.py`로 실제 창이 뜨는 것까지는 실조건 확인했으나 팔레트·단축키 클릭 상호작용은 이 세션에서 자동화 도구가 없어 미확인 — 다음 세션(또는 사용자)이 직접 눌러 확인할 것.
+**M0·M1 구현 완료.** 커맨드 레지스트리 + 앱 셸(M0)에 이어 실제 PDF 뷰어(M1 — 렌더 캐시·줌·팬·N2 상태복원)까지 붙었다. `src/pdf_studio/`.
 
-구조: `src/pdf_studio/commands/`(`Command`·`CommandRegistry` — 검색·실행·`QUndoStack` 연동·단축키 바인딩·JSON 로드/저장/충돌감지/기본값복원) · `src/pdf_studio/ui/`(`MainWindow`, `CommandPalette`, 모드별 placeholder 위젯) · `src/pdf_studio/resources/default_keybindings.json`. 실행은 `python run.py`(리포 루트, `src`를 sys.path에 얹는 얇은 런처).
+구조: `src/pdf_studio/commands/`(`Command`·`CommandRegistry` — 검색·실행·`QUndoStack` 연동·단축키 바인딩·JSON 로드/저장/충돌감지/기본값복원) · `src/pdf_studio/pdf/`(`PdfDocument` — fitz 래핑, 고정배율 렌더 + `LRUCache`) · `src/pdf_studio/ui/`(`MainWindow`, `CommandPalette`, `PdfViewerWidget` — `QGraphicsView` 연속스크롤 뷰어, `layout.py` — 순수 페이지 배치 계산, 모드별 위젯) · `src/pdf_studio/view_state.py`(N2 — `%APPDATA%\PDF Studio\view_state.json`에 문서별 줌·페이지 저장) · `src/pdf_studio/resources/default_keybindings.json`. 실행은 `python run.py`(리포 루트, `src`를 sys.path에 얹는 얇은 런처).
 
-다음은 **M1(뷰어 코어)** — PRD §9 로드맵 참조. PRD를 먼저 읽을 것. §8 전제 2건(게이트웨이 비전 입력·Tesseract 한국어 OCR)은 **모두 실측 검증 완료** — 호출 형식·필수 옵션·정확도 수치가 §8과 §4-5에 있으니 재측정하지 말 것.
+**검증 상태(M1) — 프록시검증(오프스크린), 마우스 상호작용만 실조건 미확인.** 100쪽 더미 PDF로 열기(0.05초)·가상화(뷰포트 근처 2~7쪽만 렌더)·LRU 캐시 상한(24개, 초과분 자동 축출)·N2 저장/복원 왕복을 스모크 테스트로 확인했고, `PgUp`/`PgDown`·`Ctrl++`/`Ctrl+0` 단축키는 합성 키 이벤트(`QTest.keyClick`)로 **실제 `QShortcut` 경로가 발화하는지까지 확인함**(우려했던 `QGraphicsView` 자체 스크롤 가로채기는 실측상 발생하지 않음 — 스크롤바 값이 정확히 페이지 경계와 일치). **여전히 미확인**: 마우스 드래그 팬의 체감, Ctrl+휠 줌, `Ctrl+O` 파일 열기 대화상자의 실제 클릭 흐름, 실제 화면에서의 렌더 화질 — 이 세션에 데스크톱 GUI 자동화 도구가 없어 사람 손이 필요하다. 다음 세션(또는 사용자)이 실제 PDF로 확인할 것.
+
+다음은 **M2(검색+썸네일 패널)** — PRD §9 로드맵 참조. PRD를 먼저 읽을 것. §8 전제 2건(게이트웨이 비전 입력·Tesseract 한국어 OCR)은 **모두 실측 검증 완료** — 호출 형식·필수 옵션·정확도 수치가 §8과 §4-5에 있으니 재측정하지 말 것.
 
 **UI 시안 베이크오프 완료 — §3-1·§3-3 확정** (2026-09-08). 모드 전환 = **A1(좌측 아이콘 레일)**, 페이지 구성 = **좌측 세로 리스트(폭 가변) + 메인 캔버스 확대 미리보기**(메인영역 그리드 방식 폐기), 삽입 드롭존 = **캐럿**(외부 탐색기 드래그·우클릭 삽입 메뉴 병행), 다중선택 = **체크박스**, 강조색 = **코랄**(1차값 `#da7756` — M0에서 이미 스타일에 반영, 정확한 hex는 화면으로 최종 확인 필요 — 근거·탈락 후보는 `~/.claude/design-system/projects/pdf-studio.md`).
 

@@ -5,5 +5,12 @@
   "app.mode.compose": "Ctrl+3",
   "edit.undo": "Ctrl+Z",
   "edit.redo": "Ctrl+Y",
-  "demo.counter.increment": "Ctrl+Shift+D"
+  "demo.counter.increment": "Ctrl+Shift+D",
+  "file.open": "Ctrl+O",
+  "view.zoom.in": "Ctrl++",
+  "view.zoom.out": "Ctrl+-",
+  "view.zoom.reset": "Ctrl+0",
+  "view.zoom.fit_width": "Ctrl+9",
+  "page.next": "PgDown",
+  "page.previous": "PgUp"
 }

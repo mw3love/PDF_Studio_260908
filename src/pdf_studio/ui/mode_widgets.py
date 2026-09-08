@@ -1,21 +1,46 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QLabel, QListWidget, QListWidgetItem, QSplitter, QVBoxLayout, QWidget
+
+from .viewer_widget import PdfViewerWidget
 
 CORAL = "#da7756"  # 1차 추정치 — 실제 화면 확인 후 최종 확정 (PRD §3-1, design-system 로그 참조)
 
 
 class ReadModeWidget(QWidget):
-    """읽기 모드 — 크롬 최소, 페이지가 화면 대부분(PRD §3-1). 실제 렌더 뷰는 M1에서 붙인다."""
+    """읽기 모드 — 크롬 최소, 페이지가 화면 대부분(PRD §3-1). 실제 렌더 뷰(M1)를 그대로 채운다."""
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         layout = QVBoxLayout(self)
-        layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        label = QLabel("읽기 모드 — 문서 뷰 (M1에서 구현)")
-        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(label)
+        layout.setContentsMargins(0, 0, 0, 0)
+
+        self.viewer = PdfViewerWidget(self)
+
+        self._empty_label = QLabel("Ctrl+O로 PDF 열기", self)
+        self._empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        layout.addWidget(self._empty_label)
+        layout.addWidget(self.viewer)
+        self.viewer.hide()
+        self.viewer.document_opened.connect(self._on_document_opened)
+        self.viewer.open_failed.connect(self._on_open_failed)
+
+    def _on_document_opened(self, _page_count: int) -> None:
+        self._empty_label.setText("Ctrl+O로 PDF 열기")
+        self._empty_label.hide()
+        self.viewer.show()
+
+    def _on_open_failed(self, message: str) -> None:
+        self._empty_label.setText(f"{message}\n\nCtrl+O로 다시 열기")
+        self._empty_label.show()
+        self.viewer.hide()
+
+    def open_document(self, path: Path) -> None:
+        self.viewer.open_document(path)
 
 
 class AnnotateModeWidget(QWidget):
