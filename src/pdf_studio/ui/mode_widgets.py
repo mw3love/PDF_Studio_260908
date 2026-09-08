@@ -1,0 +1,75 @@
+from __future__ import annotations
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QLabel, QListWidget, QListWidgetItem, QSplitter, QVBoxLayout, QWidget
+
+CORAL = "#da7756"  # 1차 추정치 — 실제 화면 확인 후 최종 확정 (PRD §3-1, design-system 로그 참조)
+
+
+class ReadModeWidget(QWidget):
+    """읽기 모드 — 크롬 최소, 페이지가 화면 대부분(PRD §3-1). 실제 렌더 뷰는 M1에서 붙인다."""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        label = QLabel("읽기 모드 — 문서 뷰 (M1에서 구현)")
+        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(label)
+
+
+class AnnotateModeWidget(QWidget):
+    """주석 모드 — 좌측 주석 목록 패널(PRD §3-1). 실제 목록·주석 도구는 M4에서 붙인다."""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+
+        splitter = QSplitter(Qt.Orientation.Horizontal, self)
+
+        panel = QListWidget(splitter)
+        panel.addItem(QListWidgetItem("주석 목록 (M4에서 구현)"))
+        splitter.addWidget(panel)
+
+        canvas = QLabel("주석 캔버스", splitter)
+        canvas.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        splitter.addWidget(canvas)
+
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([220, 600])
+        layout.addWidget(splitter)
+
+
+class ComposeModeWidget(QWidget):
+    """페이지 구성 모드 — 좌측 세로 리스트(폭 가변) + 메인 캔버스 확대 미리보기.
+
+    PRD §3-3 확정 골격(2026-09-08 베이크오프). 드롭존 삽입·순서변경·우클릭 회전/삭제
+    메뉴는 M3 범위이므로 여기서는 확정된 레이아웃(QSplitter + 체크박스 리스트)만 세운다.
+    """
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+
+        splitter = QSplitter(Qt.Orientation.Horizontal, self)
+
+        self.page_list = QListWidget(splitter)
+        self.page_list.setDragDropMode(QListWidget.DragDropMode.InternalMove)
+        for i in range(1, 4):
+            item = QListWidgetItem(f"페이지 {i}")
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(Qt.CheckState.Unchecked)
+            self.page_list.addItem(item)
+        splitter.addWidget(self.page_list)
+
+        self.preview = QLabel("선택한 페이지 확대 미리보기 (M3에서 구현)", splitter)
+        self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        splitter.addWidget(self.preview)
+
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([220, 600])
+        layout.addWidget(splitter)

@@ -1,0 +1,9 @@
+{
+  "app.palette.open": "Ctrl+K",
+  "app.mode.read": "Ctrl+1",
+  "app.mode.annotate": "Ctrl+2",
+  "app.mode.compose": "Ctrl+3",
+  "edit.undo": "Ctrl+Z",
+  "edit.redo": "Ctrl+Y",
+  "demo.counter.increment": "Ctrl+Shift+D"
+}
