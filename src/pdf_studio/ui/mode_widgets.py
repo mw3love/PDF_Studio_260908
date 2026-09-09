@@ -9,6 +9,7 @@ from PySide6.QtGui import QColor, QIcon, QPixmap, QUndoStack
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFileDialog,
+    QGridLayout,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -94,12 +95,6 @@ class ReadModeWidget(QWidget):
     def open_document(self, path: Path) -> None:
         self.viewer.open_document(path)
 
-    def reclaim_viewer(self) -> None:
-        """주석 모드(M4)가 캔버스로 빌려 갔던 뷰어를 되찾는다 — addWidget은 이미 다른
-        레이아웃에 속한 위젯도 재부모지정해 옮겨 준다(Qt 표준 동작), 순서는 원래대로
-        맨 뒤(검색바·빈 상태 라벨 다음)."""
-        self.layout().addWidget(self.viewer)
-
     def open_search(self) -> None:
         self.search_bar.show()
         self.search_bar.focus_input()
@@ -130,13 +125,16 @@ ANNOTATE_TOOLS: list[tuple[str | None, str, str]] = [
 
 
 class AnnotateModeWidget(QWidget):
-    """주석 모드 — 좌측 주석 목록 패널 + 캔버스(PRD §3-1, §4-7 F6, M4).
+    """주석 모드 — 좌측 사이드 패널(PRD §3-1 뼈대 재검토 라운드4, 2026-09-09, §4-7 F6, M4).
 
-    캔버스는 별도 뷰어를 새로 만들지 않고 읽기 모드가 쓰는 PdfViewerWidget 인스턴스를
-    그대로 빌려 쓴다(MainWindow._switch_mode가 모드 전환 시 이 위젯의 canvas_host로
-    reparent) — 문서 인스턴스뿐 아니라 스크롤·줌 상태까지 읽기 모드와 완전히 같아야
-    "읽으면서 마크업"이 자연스럽기 때문(M1의 팬·줌·가상화 코드를 그대로 재사용하는
-    이유이기도 하다). PdfDocument 인스턴스 공유는 M3(ComposeModeWidget)와 같은 원칙."""
+    ⚠ 2026-09-09 재검토 이전엔 이 위젯이 [도구줄+캔버스]를 통째로 담아 뷰어를
+    reparent해 왔으나, 뼈대 재검토(레일 클릭 = 캔버스를 안 바꾸고 패널만 연다)로
+    캔버스가 항상 ReadModeWidget 쪽에 고정되도록 바뀌면서 이 위젯은 순수 사이드
+    패널(도구 그리드 + 색 스트립 + 스탬프 옵션 + 주석 목록)만 담당한다 — 뷰어를
+    빌려오지 않고 참조(self._viewer)만 들고 있다가 도구 선택 시 `set_draw_tool()`을
+    호출한다. MainWindow가 이 패널의 표시 여부를 토글하고(`set_active`), 캔버스
+    자체는 언제나 ReadModeWidget이 들고 있다 — PdfDocument 인스턴스 공유는
+    M3(ComposeModeWidget)와 같은 원칙."""
 
     action_failed = Signal(str)  # 스탬프를 안 고르고 찍으려 함 등 — MainWindow가 상태바로 보여줌
 
@@ -164,29 +162,25 @@ class AnnotateModeWidget(QWidget):
         self._stamp_opacity = 1.0
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(4)
 
-        splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        tools_header = QLabel("주석 도구", self)
+        tools_header.setStyleSheet("font-weight: 600; color: #666f7d; font-size: 11px;")
+        layout.addWidget(tools_header)
+        layout.addWidget(self._build_tool_grid())
+        layout.addWidget(self._build_color_strip())
+        layout.addWidget(self._build_stamp_options())
 
-        self.panel = QListWidget(splitter)
+        list_header = QLabel("주석 목록", self)
+        list_header.setStyleSheet("font-weight: 600; color: #666f7d; font-size: 11px; margin-top: 8px;")
+        layout.addWidget(list_header)
+
+        self.panel = QListWidget(self)
         self.panel.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.panel.customContextMenuRequested.connect(self._on_panel_context_menu)
         self.panel.itemClicked.connect(self._on_item_clicked)
-        splitter.addWidget(self.panel)
-
-        self.canvas_host = QWidget(splitter)
-        self._canvas_layout = QVBoxLayout(self.canvas_host)
-        self._canvas_layout.setContentsMargins(0, 0, 0, 0)
-        self._canvas_layout.setSpacing(0)
-        self._canvas_layout.addWidget(self._build_toolbar())
-        self._canvas_layout.addWidget(self._build_color_strip())
-        self._canvas_layout.addWidget(self._build_stamp_options())
-        splitter.addWidget(self.canvas_host)
-
-        splitter.setStretchFactor(0, 0)
-        splitter.setStretchFactor(1, 1)
-        splitter.setSizes([260, 700])
-        layout.addWidget(splitter)
+        layout.addWidget(self.panel, 1)
 
         viewer.document_opened.connect(lambda _c: self._refresh_list())
         viewer.document_changed.connect(lambda _c: self._refresh_list())
@@ -194,27 +188,29 @@ class AnnotateModeWidget(QWidget):
 
         self._refresh_stamp_menu()
 
-    def _build_toolbar(self) -> QWidget:
-        bar = QWidget(self)
-        bar_layout = QHBoxLayout(bar)
-        bar_layout.setContentsMargins(6, 6, 6, 6)
-        bar_layout.setSpacing(4)
+    def _build_tool_grid(self) -> QWidget:
+        """도구 2열 그리드(PRD §3-1 뼈대 재검토 라운드4 확정 프리뷰의 `.tools` 레이아웃 —
+        전엔 캔버스 위 가로 툴바였던 것을 패널 안 그리드로 옮김)."""
+        grid_host = QWidget(self)
+        grid = QGridLayout(grid_host)
+        grid.setContentsMargins(0, 4, 0, 4)
+        grid.setSpacing(4)
 
         self._tool_group = QButtonGroup(self)
         self._tool_group.setExclusive(True)
         self._tool_buttons: dict[str | None, QToolButton] = {}
-        for tool_id, label, command_id in ANNOTATE_TOOLS:
-            button = QToolButton(bar)
+        for i, (tool_id, label, command_id) in enumerate(ANNOTATE_TOOLS):
+            button = QToolButton(grid_host)
             button.setText(label)
             button.setCheckable(True)
+            button.setMinimumHeight(30)
             # 위젯이 동작을 직접 박지 않고 레지스트리만 거친다 — mode rail과 같은 원칙.
             button.clicked.connect(lambda _checked, cid=command_id: self._registry.execute(cid))
             self._tool_group.addButton(button)
             self._tool_buttons[tool_id] = button
-            bar_layout.addWidget(button)
-        bar_layout.addStretch(1)
+            grid.addWidget(button, i // 2, i % 2)
         self._tool_buttons[None].setChecked(True)
-        return bar
+        return grid_host
 
     def _build_color_strip(self) -> QWidget:
         """밑줄·취소선·도형·잉크·스탬프가 공유하는 색 선택줄(M5) — 해당 도구가 선택된
@@ -283,10 +279,22 @@ class AnnotateModeWidget(QWidget):
 
     # ---- 모드 전환(MainWindow가 호출) ----
 
-    def attach_viewer(self) -> None:
-        """뷰어를 이 모드의 캔버스로 끌어온다(재부모지정, PdfViewerWidget은 하나뿐)."""
-        self._canvas_layout.addWidget(self._viewer)
-        self._refresh_list()
+    def set_active(self, active: bool) -> None:
+        """주석 패널이 열리고/닫힐 때 MainWindow가 호출(뼈대 재검토 라운드4 — 캔버스는
+        더 이상 안 옮긴다, ReadModeWidget이 항상 들고 있음). 열릴 때만 현재 선택된
+        도구를 뷰어에 다시 걸고, 닫힐 때는 반드시 해제한다 — 안 그러면 도구가 켜진
+        채(NoDrag) 다른 모드로 넘어가 팬이 안 먹는 상태가 된다(M4 이전 결정 그대로)."""
+        if active:
+            self._refresh_list()
+            self._viewer.set_draw_tool(self._active_tool())
+        else:
+            self._viewer.set_draw_tool(None)
+
+    def _active_tool(self) -> str | None:
+        for tool_id, button in self._tool_buttons.items():
+            if button.isChecked():
+                return tool_id
+        return None
 
     # ---- 도구 선택 ----
 

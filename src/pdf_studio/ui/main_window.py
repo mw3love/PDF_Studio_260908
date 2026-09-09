@@ -4,7 +4,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QCloseEvent, QUndoCommand, QUndoStack
+from PySide6.QtGui import QAction, QCloseEvent, QUndoCommand, QUndoStack
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFileDialog,
@@ -56,6 +56,7 @@ class MainWindow(QMainWindow):
         self.resize(1100, 720)
 
         self.demo_counter = 0
+        self._active_mode = 0  # 0=읽기(패널 없음) 1=주석 2=구성 — 라운드4 레일 토글 상태
         self.undo_stack = QUndoStack(self)
         self.registry = CommandRegistry(self.undo_stack)
 
@@ -350,6 +351,9 @@ class MainWindow(QMainWindow):
     # ---- UI 구성 ----
 
     def _build_ui(self) -> None:
+        self._build_menubar()
+        self._build_toolbar()
+
         central = QWidget(self)
         root = QHBoxLayout(central)
         root.setContentsMargins(0, 0, 0, 0)
@@ -357,23 +361,96 @@ class MainWindow(QMainWindow):
 
         root.addWidget(self._build_mode_rail())
 
-        self.stack = QStackedWidget(central)
+        # 뼈대 재검토 라운드4(PRD §3-1, 2026-09-09) — 레일 클릭은 더 이상 캔버스 전체를
+        # 바꾸지 않는다. 캔버스(main_area)는 "읽기"(index0=read_view)와 "구성"
+        # (index1=compose_view, 별도 확대 미리보기라 아직 기존 방식대로 전체 교체 —
+        # §3-3의 확대 미리보기를 캔버스 공유로 바꿀지는 별도 확인 필요) 두 상태만 갖고,
+        # "주석"은 캔버스를 안 바꾼 채 옆에 사이드 패널(annotate_view)만 연다.
+        self.annotate_view_container = QWidget(central)
+        annotate_container_layout = QVBoxLayout(self.annotate_view_container)
+        annotate_container_layout.setContentsMargins(0, 0, 0, 0)
+        self.annotate_view_container.setFixedWidth(260)
+
+        self.main_area = QStackedWidget(central)
         self.read_view = ReadModeWidget()
         self.read_view.viewer.zoom_changed.connect(lambda _z: self._refresh_status())
         self.read_view.viewer.page_changed.connect(lambda _p: self._refresh_status())
         self.read_view.viewer.document_opened.connect(lambda _c: self._refresh_status())
         self.read_view.viewer.save_failed.connect(lambda msg: self.statusBar().showMessage(msg, 5000))
-        self.stack.addWidget(self.read_view)
+        self.main_area.addWidget(self.read_view)
         self.annotate_view = AnnotateModeWidget(self.registry, self.undo_stack, self.read_view.viewer)
         self.annotate_view.action_failed.connect(lambda msg: self.statusBar().showMessage(msg, 4000))
-        self.stack.addWidget(self.annotate_view)
+        annotate_container_layout.addWidget(self.annotate_view)
+        self.annotate_view_container.hide()
         self.compose_view = ComposeModeWidget(self.registry, self.undo_stack, self.read_view.viewer)
         self.compose_view.action_failed.connect(lambda msg: self.statusBar().showMessage(msg, 4000))
-        self.stack.addWidget(self.compose_view)
-        root.addWidget(self.stack, 1)
+        self.main_area.addWidget(self.compose_view)
+
+        root.addWidget(self.annotate_view_container)
+        root.addWidget(self.main_area, 1)
 
         self.setCentralWidget(central)
         self.setStatusBar(QStatusBar(self))
+
+    def _make_action(self, command_id: str, *, icon_text: str | None = None) -> QAction:
+        """메뉴·툴바가 공유하는 QAction 생성 헬퍼 — 반드시 레지스트리를 거친다
+        (위젯에 동작을 직접 박지 않는다는 아키텍처 원칙, CLAUDE.md)."""
+        command = self.registry.get(command_id)
+        action = QAction(icon_text or command.title, self)
+        if icon_text:
+            action.setToolTip(command.title)
+        action.triggered.connect(lambda _checked=False, cid=command_id: self.registry.execute(cid))
+        return action
+
+    def _build_menubar(self) -> None:
+        """S1(뼈대 재검토 라운드4) 채택 — 메뉴바를 되살린다. 커맨드 레지스트리에 없는
+        항목(편집 메뉴 일부·도구·도움말)은 아직 자리만 잡아둔 자리표시자(disabled)다."""
+        menubar = self.menuBar()
+
+        file_menu = menubar.addMenu("파일(&F)")
+        file_menu.addAction(self._make_action("file.open"))
+        file_menu.addAction(self._make_action("file.save"))
+        file_menu.addAction(self._make_action("file.save_as"))
+
+        edit_menu = menubar.addMenu("편집(&E)")
+        edit_menu.addAction(self._make_action("edit.undo"))
+        edit_menu.addAction(self._make_action("edit.redo"))
+
+        view_menu = menubar.addMenu("보기(&V)")
+        view_menu.addAction(self._make_action("view.zoom.in"))
+        view_menu.addAction(self._make_action("view.zoom.out"))
+        view_menu.addAction(self._make_action("view.zoom.reset"))
+        view_menu.addAction(self._make_action("view.zoom.fit_width"))
+        view_menu.addSeparator()
+        view_menu.addAction(self._make_action("search.open"))
+
+        annotate_menu = menubar.addMenu("주석(&A)")
+        annotate_menu.addAction(self._make_action("app.mode.annotate"))
+
+        page_menu = menubar.addMenu("페이지(&P)")
+        page_menu.addAction(self._make_action("app.mode.compose"))
+
+        tools_menu = menubar.addMenu("도구(&T)")
+        tools_menu.setEnabled(False)  # 자리표시자 — 변환·병합은 아직 우클릭 진입만 있음(M7)
+
+        help_menu = menubar.addMenu("도움말(&H)")
+        help_menu.setEnabled(False)  # 자리표시자
+
+        # 우상단 명령 검색(S3 아이디어, "우상단에 작게"로 위치 조정 — 라운드4)
+        search_button = QToolButton(menubar)
+        search_button.setText("🔎 명령·파일 검색  Ctrl+K")
+        search_button.setAutoRaise(True)
+        search_button.clicked.connect(self._open_palette)
+        menubar.setCornerWidget(search_button, Qt.Corner.TopRightCorner)
+
+    def _build_toolbar(self) -> None:
+        toolbar = self.addToolBar("메인 툴바")
+        toolbar.setMovable(False)
+        toolbar.addAction(self._make_action("file.open", icon_text="📂 열기"))
+        toolbar.addAction(self._make_action("file.save", icon_text="💾 저장"))
+        toolbar.addSeparator()
+        toolbar.addAction(self._make_action("view.zoom.in", icon_text="🔍 확대"))
+        toolbar.addAction(self._make_action("view.zoom.reset", icon_text="100% 줌"))
 
     def _build_mode_rail(self) -> QWidget:
         rail = QWidget(self)
@@ -383,17 +460,16 @@ class MainWindow(QMainWindow):
         layout.setSpacing(0)
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
 
-        mode_command_ids = ["app.mode.read", "app.mode.annotate", "app.mode.compose"]
-
         self._mode_group = QButtonGroup(self)
         self._mode_group.setExclusive(True)
-        for index, (label, command_id) in enumerate(zip(["읽기", "주석", "구성"], mode_command_ids)):
+        for index, label in enumerate(["읽기", "주석", "구성"]):
             button = QToolButton(rail)
             button.setText(label)
             button.setCheckable(True)
             button.setStyleSheet(RAIL_BUTTON_STYLE)
-            # 툴바도 레지스트리만 거친다 — 위젯에 동작을 직접 박지 않는다(아키텍처 원칙, CLAUDE.md).
-            button.clicked.connect(lambda _checked, cid=command_id: self.registry.execute(cid))
+            # 마우스 클릭만 "이미 열린 패널을 다시 누르면 닫는다"는 토글 제스처를 갖는다
+            # (라운드4 확정) — 팔레트·단축키(app.mode.*)는 항상 그 모드로 그냥 전환한다.
+            button.clicked.connect(lambda _checked, i=index: self._on_rail_button_clicked(i))
             self._mode_group.addButton(button, index)
             layout.addWidget(button)
         self._mode_group.button(0).setChecked(True)
@@ -404,16 +480,26 @@ class MainWindow(QMainWindow):
     def _open_palette(self) -> None:
         CommandPalette(self.registry, self).exec()
 
+    def _on_rail_button_clicked(self, index: int) -> None:
+        if index != 0 and self._active_mode == index:
+            # 이미 열려 있는 패널 버튼을 다시 누르면 패널을 닫고 읽기로 복귀(라운드4 확정).
+            self._switch_mode(0)
+            return
+        self._switch_mode(index)
+
     def _switch_mode(self, index: int) -> None:
-        # 뷰어(PdfViewerWidget)는 하나뿐이라 주석 모드에 들어갈 때만 그쪽 캔버스로
-        # 빌려주고, 나갈 때 읽기 모드로 되찾는다 — 그대로 두면 주석 도구가 켜진 채
-        # (NoDrag) 읽기/구성 모드로 넘어가 팬이 안 먹는 상태가 된다.
-        if index == 1:
-            self.annotate_view.attach_viewer()
+        self._active_mode = index
+        if index == 1:  # 주석 — 캔버스는 그대로, 사이드 패널만 연다.
+            self.annotate_view_container.show()
+            self.annotate_view.set_active(True)
+            self.main_area.setCurrentWidget(self.read_view)
         else:
-            self.read_view.reclaim_viewer()
-            self.read_view.viewer.set_draw_tool(None)
-        self.stack.setCurrentIndex(index)
+            self.annotate_view_container.hide()
+            self.annotate_view.set_active(False)
+            if index == 2:  # 구성 — ⚠ 아직 기존 방식(캔버스 전체 교체), §3-3 재확인 필요
+                self.main_area.setCurrentWidget(self.compose_view)
+            else:  # 읽기
+                self.main_area.setCurrentWidget(self.read_view)
         button = self._mode_group.button(index)
         if button is not None:
             button.setChecked(True)
