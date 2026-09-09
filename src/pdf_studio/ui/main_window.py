@@ -353,7 +353,6 @@ class MainWindow(QMainWindow):
 
     def _build_ui(self) -> None:
         self._build_menubar()
-        self._build_toolbar()
 
         central = QWidget(self)
         root = QHBoxLayout(central)
@@ -386,6 +385,12 @@ class MainWindow(QMainWindow):
         self.compose_view.action_failed.connect(lambda msg: self.statusBar().showMessage(msg, 4000))
         self.side_panel_stack.addWidget(self.compose_view)  # index 1
         self.side_panel_stack.hide()
+
+        # 뼈대 재검토 라운드5(1191c716, 2026-09-09) — 도구는 이제 사이드패널이 아니라
+        # 항상 보이는 메인 툴바에 있다. annotate_view가 만든(자기 레이아웃엔 안 넣은)
+        # 세 위젯을 여기서 툴바로 옮겨 담는다 — 그래서 이 호출이 annotate_view 생성
+        # "다음"이어야 한다(_build_toolbar를 _build_menubar처럼 앞에서 못 부르는 이유).
+        self._build_toolbar()
 
         self._splitter.setStretchFactor(0, 0)
         self._splitter.setStretchFactor(1, 1)
@@ -447,6 +452,10 @@ class MainWindow(QMainWindow):
         menubar.setCornerWidget(search_button, Qt.Corner.TopRightCorner)
 
     def _build_toolbar(self) -> None:
+        """파일·보기 액션 + 주석 도구(annotate_view가 만들어 둔 tool_bar/color_strip/
+        stamp_options) — 뼈대 재검토 라운드5(1191c716)로 도구가 다시 메인 툴바로
+        돌아왔다(전엔 사이드패널 그리드, 라운드4). 이 메서드는 annotate_view가 생성된
+        "뒤"에 호출돼야 한다(_build_ui 참조)."""
         toolbar = self.addToolBar("메인 툴바")
         toolbar.setMovable(False)
         toolbar.addAction(self._make_action("file.open", icon_text="📂 열기"))
@@ -454,6 +463,28 @@ class MainWindow(QMainWindow):
         toolbar.addSeparator()
         toolbar.addAction(self._make_action("view.zoom.in", icon_text="🔍 확대"))
         toolbar.addAction(self._make_action("view.zoom.reset", icon_text="100% 줌"))
+        toolbar.addSeparator()
+        toolbar.addWidget(self.annotate_view.tool_bar)
+
+        # color_strip·stamp_options는 별도 둘째 줄에 둔다 — 첫 줄(파일·보기·도구
+        # 9버튼)에 같이 넣었더니 일반적인 창 폭(<3000px)에서 QToolBar가 다 못 담을
+        # 항목을 소리 없이 오버플로 팝업으로 치워버려(">>" 확장 버튼 뒤), 그 안에 들어간
+        # 위젯은 setVisible(True)를 해도 (0,0)에 눌러붙은 채 화면에 안 나타나는 실측
+        # 버그가 있었다(넓은 창(3500px)에서는 재현 안 됨 — 폭 부족이 원인임을 이렇게
+        # 격리 확인). addToolBarBreak()로 줄을 나누면 이 줄엔 위젯 둘뿐이라 여유가 넉넉함.
+        self.addToolBarBreak()
+        options_toolbar = self.addToolBar("주석 옵션")
+        options_toolbar.setMovable(False)
+        # addWidget()의 반환값(QAction)을 반드시 붙잡아 annotate_view에 넘긴다 — 위젯
+        # 자체의 setVisible()만으로 여닫으면, 나중에 창 resize 등으로 툴바가 재배치될
+        # 때 QToolBarLayout이 액션의 기본 visible=True를 기준으로 위젯을 도로 보이게
+        # 만들어 겹쳐 그려지는 실측 버그가 있었다(mode_widgets.py AnnotateModeWidget 주석 참조).
+        color_strip_action = options_toolbar.addWidget(self.annotate_view.color_strip)
+        stamp_options_action = options_toolbar.addWidget(self.annotate_view.stamp_options)
+        self.annotate_view.bind_toolbar_actions(color_strip_action, stamp_options_action, options_toolbar)
+        color_strip_action.setVisible(False)
+        stamp_options_action.setVisible(False)
+        options_toolbar.hide()  # 처음엔 둘 다 숨어 있어 이 줄 자체가 빈 줄로 보이는 것도 막는다
 
     def _build_mode_rail(self) -> QWidget:
         rail = QWidget(self)
@@ -465,17 +496,20 @@ class MainWindow(QMainWindow):
 
         self._mode_group = QButtonGroup(self)
         self._mode_group.setExclusive(True)
-        for index, label in enumerate(["읽기", "주석", "구성"]):
+        # 뼈대 재검토 라운드5(1191c716, 2026-09-09) — "읽기" 버튼을 뺐다. 패널이
+        # 하나도 안 열린 상태가 곧 읽기 모드라 별도 버튼이 필요 없다(버튼 id는
+        # _switch_mode의 인덱스(0=읽기 1=주석 2=구성)와 맞춰 1·2만 등록 —
+        # 0번은 전용 버튼이 없으므로 _switch_mode가 "버튼 없음"으로 처리한다).
+        for label, mode_index in [("주석목록", 1), ("구성", 2)]:
             button = QToolButton(rail)
             button.setText(label)
             button.setCheckable(True)
             button.setStyleSheet(RAIL_BUTTON_STYLE)
             # 마우스 클릭만 "이미 열린 패널을 다시 누르면 닫는다"는 토글 제스처를 갖는다
             # (라운드4 확정) — 팔레트·단축키(app.mode.*)는 항상 그 모드로 그냥 전환한다.
-            button.clicked.connect(lambda _checked, i=index: self._on_rail_button_clicked(i))
-            self._mode_group.addButton(button, index)
+            button.clicked.connect(lambda _checked, i=mode_index: self._on_rail_button_clicked(i))
+            self._mode_group.addButton(button, mode_index)
             layout.addWidget(button)
-        self._mode_group.button(0).setChecked(True)
         return rail
 
     # ---- 동작 ----
@@ -492,22 +526,26 @@ class MainWindow(QMainWindow):
 
     def _switch_mode(self, index: int) -> None:
         # 캔버스(read_view)는 세 모드 어디서든 안 바뀐다(라운드4) — 여기서 하는 일은
-        # 사이드 패널(side_panel_stack)의 내용을 고르고 여닫는 것뿐이다.
+        # 사이드 패널(side_panel_stack)의 내용을 고르고 여닫는 것뿐이다. 도구 선택은
+        # 더 이상 이 메서드가 관여하지 않는다(라운드5 — 도구는 늘 보이는 메인 툴바
+        # 소관, annotate_view.set_active()는 삭제됨).
         self._active_mode = index
         if index == 1:  # 주석
             self.side_panel_stack.setCurrentWidget(self.annotate_view)
             self.side_panel_stack.show()
-            self.annotate_view.set_active(True)
         elif index == 2:  # 구성
             self.side_panel_stack.setCurrentWidget(self.compose_view)
             self.side_panel_stack.show()
-            self.annotate_view.set_active(False)
-        else:  # 읽기
+        else:  # 읽기 — 전용 레일 버튼이 없다(라운드5).
             self.side_panel_stack.hide()
-            self.annotate_view.set_active(False)
         button = self._mode_group.button(index)
         if button is not None:
             button.setChecked(True)
+        else:
+            # index 0(읽기)엔 버튼이 없다 — QButtonGroup은 "아무것도 안 고름"을 자동으로
+            # 표현 못 하므로(exclusive 그룹은 이전 체크가 남는다) 직접 전부 해제한다.
+            for other in self._mode_group.buttons():
+                other.setChecked(False)
 
     def _open_file(self) -> None:
         path, _filter = QFileDialog.getOpenFileName(self, "PDF 열기", "", "PDF (*.pdf)")

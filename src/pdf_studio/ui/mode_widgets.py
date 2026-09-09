@@ -5,11 +5,10 @@ from pathlib import Path
 
 from PIL import Image
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QUndoStack
+from PySide6.QtGui import QAction, QColor, QIcon, QUndoStack
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFileDialog,
-    QGridLayout,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -124,16 +123,18 @@ ANNOTATE_TOOLS: list[tuple[str | None, str, str]] = [
 
 
 class AnnotateModeWidget(QWidget):
-    """주석 모드 — 좌측 사이드 패널(PRD §3-1 뼈대 재검토 라운드4, 2026-09-09, §4-7 F6, M4).
+    """주석 관련 위젯 모음 — 도구 상태·주석 생성 로직을 소유(§4-7 F6, M4).
 
-    ⚠ 2026-09-09 재검토 이전엔 이 위젯이 [도구줄+캔버스]를 통째로 담아 뷰어를
-    reparent해 왔으나, 뼈대 재검토(레일 클릭 = 캔버스를 안 바꾸고 패널만 연다)로
-    캔버스가 항상 ReadModeWidget 쪽에 고정되도록 바뀌면서 이 위젯은 순수 사이드
-    패널(도구 그리드 + 색 스트립 + 스탬프 옵션 + 주석 목록)만 담당한다 — 뷰어를
-    빌려오지 않고 참조(self._viewer)만 들고 있다가 도구 선택 시 `set_draw_tool()`을
-    호출한다. MainWindow가 이 패널의 표시 여부를 토글하고(`set_active`), 캔버스
-    자체는 언제나 ReadModeWidget이 들고 있다 — PdfDocument 인스턴스 공유는
-    M3(ComposeModeWidget)와 같은 원칙."""
+    ⚠ 뼈대 재검토 라운드4(2026-09-09, `a0a01df3`)에서는 도구 버튼을 이 위젯의
+    사이드패널 안 그리드로 옮겼었으나, 같은 날 더 나중 라운드(라운드5, `1191c716`
+    아티팩트)로 다시 뒤집혔다 — 도구는 **항상 보이는 메인 툴바**(MainWindow 소유)로
+    돌아가고, 이 위젯의 `panel`(QListWidget)은 이제 순수 "주석 목록"(정리·점프용)
+    전용이다. 그래서 `tool_bar`/`color_strip`/`stamp_options` 세 위젯은 이 클래스가
+    만들지만(도구 상태·주석 생성과 강하게 묶여 있으므로) **자기 레이아웃에 안 넣는다** —
+    MainWindow가 생성 직후 자기 툴바에 `addWidget()`으로 옮겨 담는다. 도구 선택은
+    더 이상 "패널이 열려 있는지"와 무관하다(캔버스가 세 모드 전부 공유 고정이므로
+    — MainWindow의 `_switch_mode` 참조) — 그래서 이전에 있던 `set_active()`(패널
+    여닫을 때 도구를 걸고/떼던 메서드)는 삭제했다."""
 
     action_failed = Signal(str)  # 스탬프를 안 고르고 찍으려 함 등 — MainWindow가 상태바로 보여줌
 
@@ -160,19 +161,28 @@ class AnnotateModeWidget(QWidget):
         self._stamp_rotation = 0
         self._stamp_opacity = 1.0
 
+        # 도구 바·색 스트립·스탬프 옵션 — 클래스 docstring 참조: 이 위젯의 레이아웃에
+        # 안 넣는다. MainWindow가 생성 직후 자기 툴바로 옮겨 담는다.
+        self.tool_bar = self._build_tool_bar()
+        self.color_strip = self._build_color_strip()
+        self.stamp_options = self._build_stamp_options()
+        # MainWindow가 toolbar.addWidget()의 반환값(QAction)을 여기 채워 넣는다
+        # (bind_toolbar_actions 참조) — QToolBar에 위젯을 얹은 뒤엔 위젯 자체의
+        # setVisible()이 아니라 이 QAction의 setVisible()로 여닫아야 한다(실측 버그:
+        # widget.hide()만으로는 나중에 창 resize 등으로 툴바가 재배치될 때
+        # QToolBarLayout이 액션의 기본 visible=True를 기준으로 위젯을 도로 보이게
+        # 만들어, (0,0)에 다른 버튼과 겹쳐 그려지는 상태가 됐다). 바인딩 전(=이
+        # 위젯이 툴바 밖에서 단독으로 쓰이는 경우)엔 위젯 자체 setVisible로 폴백한다.
+        self._color_strip_action: QAction | None = None
+        self._stamp_options_action: QAction | None = None
+        self._options_row: QWidget | None = None
+
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(4)
 
-        tools_header = QLabel("주석 도구", self)
-        tools_header.setStyleSheet("font-weight: 600; color: #666f7d; font-size: 11px;")
-        layout.addWidget(tools_header)
-        layout.addWidget(self._build_tool_grid())
-        layout.addWidget(self._build_color_strip())
-        layout.addWidget(self._build_stamp_options())
-
         list_header = QLabel("주석 목록", self)
-        list_header.setStyleSheet("font-weight: 600; color: #666f7d; font-size: 11px; margin-top: 8px;")
+        list_header.setStyleSheet("font-weight: 600; color: #666f7d; font-size: 11px;")
         layout.addWidget(list_header)
 
         self.panel = QListWidget(self)
@@ -187,43 +197,44 @@ class AnnotateModeWidget(QWidget):
 
         self._refresh_stamp_menu()
 
-    def _build_tool_grid(self) -> QWidget:
-        """도구 2열 그리드(PRD §3-1 뼈대 재검토 라운드4 확정 프리뷰의 `.tools` 레이아웃 —
-        전엔 캔버스 위 가로 툴바였던 것을 패널 안 그리드로 옮김)."""
-        grid_host = QWidget(self)
-        grid = QGridLayout(grid_host)
-        grid.setContentsMargins(0, 4, 0, 4)
-        grid.setSpacing(4)
+    def _build_tool_bar(self) -> QWidget:
+        """주석 도구 가로줄 — 뼈대 재검토 라운드5(1191c716, 2026-09-09)로 사이드패널
+        그리드에서 되돌아온 형태. 이 위젯 자체가 어디 화면에 붙는지는 모른다(클래스
+        docstring 참조) — MainWindow가 자기 툴바에 얹는다. 항상 보이므로 패널을 안
+        열어도 도구를 바로 쓸 수 있다."""
+        bar = QWidget(self)
+        bar_layout = QHBoxLayout(bar)
+        bar_layout.setContentsMargins(0, 0, 0, 0)
+        bar_layout.setSpacing(2)
 
         self._tool_group = QButtonGroup(self)
         self._tool_group.setExclusive(True)
         self._tool_buttons: dict[str | None, QToolButton] = {}
-        for i, (tool_id, label, command_id) in enumerate(ANNOTATE_TOOLS):
-            button = QToolButton(grid_host)
+        for tool_id, label, command_id in ANNOTATE_TOOLS:
+            button = QToolButton(bar)
             button.setText(label)
             button.setCheckable(True)
-            button.setMinimumHeight(30)
             # 위젯이 동작을 직접 박지 않고 레지스트리만 거친다 — mode rail과 같은 원칙.
             button.clicked.connect(lambda _checked, cid=command_id: self._registry.execute(cid))
             self._tool_group.addButton(button)
             self._tool_buttons[tool_id] = button
-            grid.addWidget(button, i // 2, i % 2)
+            bar_layout.addWidget(button)
         self._tool_buttons[None].setChecked(True)
-        return grid_host
+        return bar
 
     def _build_color_strip(self) -> QWidget:
         """밑줄·취소선·도형·잉크·스탬프가 공유하는 색 선택줄(M5) — 해당 도구가 선택된
         동안만 보인다(set_tool()이 토글). 새로 만들 다음 주석이 이 색을 쓴다 —
         기존 주석의 색은 바꾸지 않는다(생성 시점에 개별로 저장, document.py 참조)."""
-        self._color_strip = QWidget(self)
-        bar_layout = QHBoxLayout(self._color_strip)
-        bar_layout.setContentsMargins(6, 0, 6, 6)
+        strip = QWidget(self)
+        bar_layout = QHBoxLayout(strip)
+        bar_layout.setContentsMargins(6, 0, 6, 0)
         bar_layout.setSpacing(4)
 
         self._color_group = QButtonGroup(self)
         self._color_group.setExclusive(True)
         for label, rgb in COLOR_SWATCHES:
-            button = QToolButton(self._color_strip)
+            button = QToolButton(strip)
             button.setText(label)
             button.setCheckable(True)
             if rgb is not None:
@@ -232,68 +243,67 @@ class AnnotateModeWidget(QWidget):
             button.clicked.connect(lambda _checked, c=rgb: self._set_current_color(c))
             self._color_group.addButton(button)
             bar_layout.addWidget(button)
-        bar_layout.addStretch(1)
         self._color_group.buttons()[0].setChecked(True)
-        self._color_strip.hide()
-        return self._color_strip
+        # ⚠ 여기서 strip.hide()를 부르지 않는다 — QToolBar에 addWidget()하기 "전"에
+        # 숨겨진 위젯은 QToolBarLayout이 배치 계산에서 완전히 빼놓고, 나중에 show()해도
+        # (0,0)에 눌러붙은 채 다른 버튼과 겹쳐 그려지는 실측 버그를 만든다(1500px
+        # 폭에서도 재현, 최소 재현 스니펫으로 원인 격리 확인). MainWindow가 이 위젯을
+        # 툴바에 addWidget()으로 넣은 "다음"에 숨기는 걸 책임진다(초기 도구=선택이라
+        # 처음엔 숨어야 하므로 그 로직은 어딘가에 있어야 한다 — 그 자리를 여기서
+        # MainWindow._build_toolbar()로 옮겼다).
+        return strip
 
     def _build_stamp_options(self) -> QWidget:
         """스탬프 도구 전용 — 보관함 팝오버(+ 등록) · 회전 · 투명도 · 너비. 스탬프 도구가
         선택된 동안만 보인다(색은 위 공통 색 스트립과 같은 자리에서 같이 나온다)."""
-        self._stamp_options = QWidget(self)
-        bar_layout = QHBoxLayout(self._stamp_options)
-        bar_layout.setContentsMargins(6, 0, 6, 6)
+        options = QWidget(self)
+        bar_layout = QHBoxLayout(options)
+        bar_layout.setContentsMargins(6, 0, 6, 0)
         bar_layout.setSpacing(6)
 
-        self._stamp_button = QToolButton(self._stamp_options)
+        self._stamp_button = QToolButton(options)
         self._stamp_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self._stamp_menu = QMenu(self._stamp_button)
         self._stamp_button.setMenu(self._stamp_menu)
         bar_layout.addWidget(self._stamp_button)
 
-        bar_layout.addWidget(QLabel("회전", self._stamp_options))
-        self._rotation_button = QToolButton(self._stamp_options)
+        bar_layout.addWidget(QLabel("회전", options))
+        self._rotation_button = QToolButton(options)
         self._rotation_button.setText("0°")
         self._rotation_button.clicked.connect(self._cycle_stamp_rotation)
         bar_layout.addWidget(self._rotation_button)
 
-        bar_layout.addWidget(QLabel("투명도", self._stamp_options))
-        self._opacity_slider = QSlider(Qt.Orientation.Horizontal, self._stamp_options)
+        bar_layout.addWidget(QLabel("투명도", options))
+        self._opacity_slider = QSlider(Qt.Orientation.Horizontal, options)
         self._opacity_slider.setRange(10, 100)
         self._opacity_slider.setValue(100)
         self._opacity_slider.setFixedWidth(80)
         self._opacity_slider.valueChanged.connect(self._on_opacity_changed)
         bar_layout.addWidget(self._opacity_slider)
 
-        bar_layout.addWidget(QLabel("너비(pt)", self._stamp_options))
-        self._width_spin = QSpinBox(self._stamp_options)
+        bar_layout.addWidget(QLabel("너비(pt)", options))
+        self._width_spin = QSpinBox(options)
         self._width_spin.setRange(20, 400)
         self._width_spin.setValue(int(self._stamp_width_pt))
         self._width_spin.valueChanged.connect(self._on_width_changed)
         bar_layout.addWidget(self._width_spin)
 
-        bar_layout.addStretch(1)
-        self._stamp_options.hide()
-        return self._stamp_options
+        # ⚠ 여기서도 options.hide()를 부르지 않는다 — 위 _build_color_strip과 같은 이유
+        # (MainWindow._build_toolbar()가 addWidget() 다음에 숨긴다).
+        return options
 
-    # ---- 모드 전환(MainWindow가 호출) ----
+    # ---- MainWindow가 호출 ----
 
-    def set_active(self, active: bool) -> None:
-        """주석 패널이 열리고/닫힐 때 MainWindow가 호출(뼈대 재검토 라운드4 — 캔버스는
-        더 이상 안 옮긴다, ReadModeWidget이 항상 들고 있음). 열릴 때만 현재 선택된
-        도구를 뷰어에 다시 걸고, 닫힐 때는 반드시 해제한다 — 안 그러면 도구가 켜진
-        채(NoDrag) 다른 모드로 넘어가 팬이 안 먹는 상태가 된다(M4 이전 결정 그대로)."""
-        if active:
-            self._refresh_list()
-            self._viewer.set_draw_tool(self._active_tool())
-        else:
-            self._viewer.set_draw_tool(None)
-
-    def _active_tool(self) -> str | None:
-        for tool_id, button in self._tool_buttons.items():
-            if button.isChecked():
-                return tool_id
-        return None
+    def bind_toolbar_actions(
+        self, color_strip_action: QAction, stamp_options_action: QAction, options_row: QWidget | None = None
+    ) -> None:
+        """`toolbar.addWidget(self.color_strip)`/`addWidget(self.stamp_options)`의
+        반환값을 MainWindow가 여기로 넘긴다 — 클래스 docstring·`__init__` 주석 참조.
+        `options_row`(둘을 담은 둘째 줄 QToolBar)를 같이 넘기면, 색 스트립·스탬프
+        옵션이 둘 다 안 보일 때 그 줄 자체(빈 줄)도 접는다."""
+        self._color_strip_action = color_strip_action
+        self._stamp_options_action = stamp_options_action
+        self._options_row = options_row
 
     # ---- 도구 선택 ----
 
@@ -302,8 +312,18 @@ class AnnotateModeWidget(QWidget):
         button = self._tool_buttons.get(tool)
         if button is not None:
             button.setChecked(True)
-        self._color_strip.setVisible(tool in COLOR_ADJUSTABLE_KINDS)
-        self._stamp_options.setVisible(tool == "stamp")
+        show_color = tool in COLOR_ADJUSTABLE_KINDS
+        show_stamp = tool == "stamp"
+        if self._color_strip_action is not None:
+            self._color_strip_action.setVisible(show_color)
+        else:
+            self.color_strip.setVisible(show_color)
+        if self._stamp_options_action is not None:
+            self._stamp_options_action.setVisible(show_stamp)
+        else:
+            self.stamp_options.setVisible(show_stamp)
+        if self._options_row is not None:
+            self._options_row.setVisible(show_color or show_stamp)
 
     def _set_current_color(self, color: tuple[float, float, float] | None) -> None:
         self._current_color = color
