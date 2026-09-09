@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QDropEvent
 from PySide6.QtWidgets import QAbstractItemView, QListWidget, QWidget
 
@@ -53,7 +53,26 @@ class PageListWidget(QListWidget):
                 event.ignore()
                 return
             to_index = insertion_index - 1 if insertion_index > from_index else insertion_index
-            event.acceptProposedAction()
+            # ⚠ acceptProposedAction()이 아니라 반드시 IgnoreAction으로 accept한다 — 실마우스
+            # 드래그에서만 재현되던 버그의 원인(2026-09-09 진단, 정황증거: 코드 추적으로 확인,
+            # 실제 드래그로 재현은 못 함 — 다음 실제 드래그 결과로 반증할 것).
+            #
+            # 이 dropEvent는 super().dropEvent()를 호출하지 않고 통째로 오버라이드한다(클래스
+            # docstring 참조). 그런데 Qt의 QAbstractItemView.startDrag()는 drag->exec()가
+            # Qt.MoveAction으로 끝나면 "내부 이동 모드인데 기본 dropEvent가 모델을 못 옮겼다"고
+            # 판단해 스스로 원본 행을 지우는 정리 루틴(clearOrRemove, 현재 셀렉션 기준
+            # removeRows)을 추가로 돌린다 — 그 "현재 셀렉션"은 우리가 acceptProposedAction()
+            # 이후 emit한 reorder_requested가 동기 호출 체인(→ MovePageCommand.redo() →
+            # reload_after_mutation() → ComposeModeWidget._rebuild_page_list())을 타고
+            # setCurrentRow()로 이미 새로 갱신해 둔, 방금 옮긴 페이지의 새 위치다. 즉 우리가
+            # 이미 올바르게 다시 그려놓은 리스트에서 Qt가 그 행을 한 번 더 지워버려, 화면에서
+            # 페이지 하나가 사라지거나 순서가 어긋나 보인다(문서 자체는 이미 올바름 — 사라지는
+            # 건 이 위젯의 표시 행뿐). acceptProposedAction() 대신 dropAction을 명시적으로
+            # IgnoreAction으로 두면 drag->exec()가 MoveAction을 반환하지 않아 이 정리 루틴 자체가
+            # 안 돈다 — 우리가 이미 신호로 문서·리스트를 전부 갱신했으므로 Qt의 추가 개입이
+            # 애초에 필요 없다.
+            event.setDropAction(Qt.DropAction.IgnoreAction)
+            event.accept()
             print(f"[DEBUG page_list] from_index={from_index} to_index={to_index} "
                   f"(같으면 신호 안 보냄)")  # TEMP
             if to_index != from_index:
@@ -74,8 +93,15 @@ class PageListWidget(QListWidget):
         super().mousePressEvent(event)
 
     def startDrag(self, supportedActions) -> None:  # noqa: N802 — TEMP 진단용
-        print(f"[DEBUG page_list] startDrag 호출됨 (currentRow={self.currentRow()})")
+        # count_before/after 비교가 위 dropEvent 수정의 직접 반증 수단이다 — 같으면 수정이
+        # 실제로 clearOrRemove 정리 루틴을 막은 것, 다르면(after가 더 작으면) 가설이 틀렸거나
+        # 다른 경로로 여전히 행이 사라지는 것.
+        count_before = self.count()
+        print(f"[DEBUG page_list] startDrag 호출됨 (currentRow={self.currentRow()} count_before={count_before})")
         super().startDrag(supportedActions)
+        count_after = self.count()
+        print(f"[DEBUG page_list] startDrag 종료 (count_after={count_after}, "
+              f"{'정상' if count_after == count_before else '⚠ 행 개수 변화 — clearOrRemove 의심'})")
 
     def _resolve_drop_index(self, pos) -> int:
         """드롭 지점을 list.insert 규약의 위치로. 빈 영역·마지막 줄 아래는 끝에 삽입.

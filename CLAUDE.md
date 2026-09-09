@@ -18,7 +18,15 @@
 
 **검증 상태(M3) — 프록시검증(오프스크린 + 실제 위젯 지오메트리), 마우스 드래그 자체만 실조건 미확인.** MainWindow를 실제로 `show()`해 5쪽 더미 PDF로 삽입(PDF·이미지)/삭제/회전(90·180)/순서변경 각각의 undo·redo 왕복, 삭제 가드(마지막 1쪽), 지원 안 하는 확장자(HWP) 무시+실패 신호, `PageListWidget._resolve_drop_index`를 실제 위젯 지오메트리(`indexAt`+`visualRect`)로 above/below 절반 판정·빈 하단 영역 폴백까지 확인하는 스모크 테스트를 통과시켰다. `dropEvent()`를 실제 `QDropEvent`로 호출해 외부 파일 드롭 경로(URL 추출→인덱스 계산→신호 발화)도 확인. `w.grab()`으로 컴포즈 모드 화면을 직접 렌더해 레이아웃(리스트+미리보기+체크박스)도 눈으로 확인함(한글 폰트가 없는 오프스크린 환경이라 텍스트는 미확인, 레이아웃 구조는 확인). **여전히 미확인**: 실제 마우스로 파일을 끌어다 놓는 제스처 자체(Qt의 `QDrag` 세션은 헤드리스 합성 이벤트로 재현 불가 — `dropEvent`의 `event.source() is self` 분기 자체는 코드 리뷰로만 확인), 대화상자(`QFileDialog.getOpenFileName`) 취소 동작(코드 리딩으로만 확인, 실행하면 모달이 블로킹돼 자동화 불가), 수백 쪽 문서에서 썸네일 전체 렌더 시 체감 지연, 실제 화면에서 체크박스 히트박스 크기감. 다음 세션(또는 사용자)이 실제 PDF로 확인할 것.
 
-**⚠ 알려진 버그 — 페이지 구성 모드 드래그 순서변경이 실제 마우스로 안 됨(2026-09-09 사용자 제보, 원인 미확정).** 오프스크린 합성 `QDropEvent`로는 위 검증대로 정상 동작하지만, 실제 마우스 드래그에서는 순서가 안 바뀐다고 확인됨 — 위 "미확인" 항목(`QDrag` 세션 재현 불가)이 실제로 숨은 버그를 가리고 있었던 사례. `PageListWidget`에 진단용 `print()`문을 임시로 심어둠(`dropEvent`/`mousePressEvent`/`startDrag`, 코드에 `# TEMP` 표시) — 아직 제거하지 말 것. 다음에 실제 마우스로 재현해서 터미널에 찍히는 `[DEBUG page_list]` 로그를 확인한 뒤 원인 파악하고 나서 진단 코드를 정리할 것.
+**⚠ 알려진 버그 — 페이지 구성 모드 드래그 순서변경이 실제 마우스로 안 됨(2026-09-09 사용자 제보 → 같은 날 원인 추정+수정 시도, ⚠ 실마우스 재검증 아직 안 됨).** 오프스크린 합성 `QDropEvent`로는 정상 동작하지만 실제 마우스 드래그에서는 순서가 안 바뀐다고 확인됨.
+
+**근거:** 정황증거(코드 추적, 실제 드래그로 재현은 못 함) — `PageListWidget.dropEvent()`가 `super().dropEvent()`를 호출하지 않고 통째로 오버라이드하는데, `event.acceptProposedAction()`을 쓰면 그 결과가 `Qt.MoveAction`으로 보고돼 Qt의 `QAbstractItemView.startDrag()`가 "내부 이동인데 기본 dropEvent가 모델을 못 옮겼다"고 판단해 **드롭 후 자기 스스로 원본 행을 지우는 정리 루틴**(`clearOrRemove`, **현재 셀렉션 기준**으로 `removeRows`)을 추가로 돈다. 그런데 그 "현재 셀렉션"은 우리 `dropEvent`가 emit한 `reorder_requested`가 동기 호출 체인(`MovePageCommand.redo()` → `reload_after_mutation()` → `ComposeModeWidget._rebuild_page_list()`)을 타고 `setCurrentRow()`로 이미 새로 갱신해 둔, **방금 옮긴 페이지의 새 위치**다 — 즉 우리가 이미 올바르게 다시 그려놓은 리스트에서 Qt가 그 행을 한 번 더 지워, 화면에서 페이지가 사라지거나 순서가 어긋나 보인다(문서 자체는 이미 올바름 — 사라지는 건 위젯의 표시 행뿐). 합성 `QDropEvent`로는 재현이 안 됐던 이유 — 그 테스트들은 `startDrag()`/`drag->exec()`를 거치지 않고 `dropEvent()`를 직접 호출했으므로 이 정리 루틴 자체가 애초에 발동할 기회가 없었다.
+
+**반증:** 이 가설이 맞다면 실제 드래그 시 콘솔에 `dropEvent` 로그는 정상 출력(from/to 계산 정상)되고도 화면 리스트에서 페이지 하나가 사라지거나 개수가 줄어야 한다. 틀렸다면 `dropEvent` 로그 자체가 안 찍히거나(=드래그가 아예 발동 안 함) 다른 패턴이 보일 것.
+
+**적용한 수정** — `event.acceptProposedAction()` 대신 `event.setDropAction(Qt.DropAction.IgnoreAction)` + `event.accept()`로 명시 accept. `drag->exec()`가 `MoveAction`을 반환하지 않으면 `startDrag()`의 `clearOrRemove()` 정리 루틴 자체가 안 돈다(Qt가 "내부에서 이미 다 처리했다"로 인식) — 우리가 이미 신호로 문서·리스트를 전부 갱신하므로 Qt의 추가 개입이 원래 불필요하다. 합성 `dropEvent()` 호출로 회귀 확인: from/to 계산·`reorder_requested` emit·외부 파일 드롭 경로 모두 기존과 동일하게 동작(`event.dropAction()`이 `IgnoreAction`으로 바뀐 것 외 차이 없음).
+
+**진단 강화** — `startDrag()`에 `count()`를 드래그 전/후로 비교하는 로그를 추가(`# TEMP`) — 다르면 위 가설이 여전히 유효(또는 다른 경로로 행이 사라짐), 같으면 이 수정이 실제로 원인을 막은 것. **이 진단이 실마우스 드래그로 확정되지 않은 상태이므로 `PageListWidget`의 `print()` TEMP 코드(`dropEvent`/`mousePressEvent`/`startDrag`)는 아직 제거하지 말 것.** 다음에 실제 마우스로 재현해 `[DEBUG page_list]` 로그(특히 `count_before`/`count_after` 일치 여부)와 화면상 순서가 실제로 맞는지 확인한 뒤에만 진단 코드를 정리할 것 — 맞으면 정리, 여전히 안 되면 스턱루프 규칙(11-b)대로 다른 메커니즘을 찾을 것.
 
 **M4 설계 결정** — 완료 기준(PRD §9 "하이라이트·메모 후 저장·재열람 일치")이 M3와 달리 저장/불러오기를 요구해, 착수 전에 저장 방식부터 실측했다(fitz 1.28.0). **Windows에서 열려 있는 파일을 통째로 다시 써서 `os.replace`로 교체하면 `PermissionError`가 난다**(다른 프로세스가 파일을 잠근 것으로 취급됨) — 반면 `doc.save(path, incremental=True)`는 같은 파일 핸들에 변경분만 append하므로 이 문제가 없고, 구조 편집(삽입/삭제/순서변경/회전) 뒤에도 문제없이 먹힘을 실측 확인. 그래서 `PdfDocument.save()`는 열었던 경로 그대로 incremental 저장을 기본으로 하고, 실패하면(드묾) close+tmp저장+`os.replace`+reopen 경로로 폴백한다. `save_as(new_path)`는 incremental이 "열었던 바로 그 파일"에만 되므로(실측: `ValueError('incremental needs original file')`) 매번 전체 저장 후 새 경로로 다시 연다 — `PdfDocument` 파이썬 객체 자체(`self`)는 유지하므로(속만 바꿔치기) 이미 만들어진 `QUndoCommand`들의 `document` 참조가 끊기지 않는다. 렌더 캐시(`PdfDocument.render()`)는 M4부터 `annots=False`로 래스터화한다 — fitz 기본값(`annots=True`)을 그대로 두면 주석을 추가한 뒤 캐시가 비워져 재렌더될 때 픽스맵에도 주석이 구워져 오버레이(뷰어가 대화형 선택·즉시 반영을 위해 따로 그리는 것)와 겹쳐 이중으로 그려진다. 대신 오버레이가 페이지의 **모든** 주석(이 앱이 만든 7종 + 인식 못 하는 외부 타입도 회색으로)을 그려 "픽스맵엔 없음=안 보임" 회귀를 막는다. 캔버스는 별도 뷰어를 새로 만들지 않고 읽기 모드의 `PdfViewerWidget` 인스턴스를 그대로 빌려 쓴다 — `MainWindow._switch_mode`가 주석 모드 진입 시 `AnnotateModeWidget.canvas_host`로, 이탈 시 `ReadModeWidget.reclaim_viewer()`로 reparent(+`set_draw_tool(None)`으로 도구 해제, 안 하면 팬이 막힌 채로 다른 모드에 들어감) — 문서 인스턴스뿐 아니라 스크롤·줌 상태까지 모드 간에 같아야 "읽으면서 마크업"이 자연스럽고, M1의 팬·줌·가상화 코드를 그대로 재사용할 수 있어서다.
 
@@ -68,6 +76,8 @@
 
 PRD §9 로드맵의 M0~M7이 모두 완료됐다(2026-09-09, `context_menu.install()` 실행까지 반영 — 이 개발 PC의 탐색기 우클릭 메뉴에 "PDF Studio로 변환"/"PDF Studio로 병합"이 실제로 등록돼 있음). 다음 마일스톤은 로드맵에 없음 — PRD §9 참조.
 
+**⚠ 로드맵과 별개로 미반영 디자인 부채 있음(2026-09-09 발견·기록).** M0~M4 구현 후 실사용 피드백으로 뼈대·주석 상호작용 재검토 베이크오프(라운드4)가 확정됐으나 코드에 아직 반영 안 됨: ⓐ 메뉴바+상단 툴바 되살림 ⓑ 레일 클릭 동작 반전(캔버스 교체 → 패널만 열기) ⓒ 하이라이트 텍스트드래그/자유사각형(OCR 인식) 2종 분리 ⓓ 밑줄·취소선 부분적용+토글해제 ⓔ 선택도구 클릭삭제 ⓕ 인라인 텍스트쓰기(팝업 메모는 우선순위 낮아짐, `메모` kind 존치 여부 미정). 상세 근거·확정 프리뷰: PRD §3-1·§4-7, `~/.claude/design-system/projects/pdf-studio.md` 라운드4.
+
 **UI 시안 베이크오프 완료 — §3-1·§3-3 확정** (2026-09-08). 모드 전환 = **A1(좌측 아이콘 레일)**, 페이지 구성 = **좌측 세로 리스트(폭 가변) + 메인 캔버스 확대 미리보기**(메인영역 그리드 방식 폐기), 삽입 드롭존 = **캐럿**(외부 탐색기 드래그·우클릭 삽입 메뉴 병행), 다중선택 = **체크박스**, 강조색 = **코랄**(1차값 `#da7756` — M0에서 이미 스타일에 반영, 정확한 hex는 화면으로 최종 확인 필요 — 근거·탈락 후보는 `~/.claude/design-system/projects/pdf-studio.md`).
 
 ## Project Overview
@@ -113,6 +123,8 @@ HWP COM 로직은 **복사해서** 이식했다(공용 패키지화는 두 앱�
 ## UI 모드 3개
 
 `읽기`(기본·크롬 최소) / `주석`(좌측 주석 목록 패널) / `페이지 구성`(좌측 세로 리스트 + 메인 캔버스 확대 미리보기 — 그리드 아님, §3-3 참조). 전환 UI는 좌측 아이콘 레일(A1). 리본 탭 대신 이 3개. 기본 도구는 **손(팬)**.
+
+**⚠ 아래는 M0가 실제로 구현한 현재 코드 상태다 — PRD §3-1/§4-7이 2026-09-09에 이미 이걸 뒤집는 재검토를 확정해 뒀으나 코드 미반영 상태.** 다음에 손댈 때는 "레일 클릭 = 캔버스 자체 교체"가 아니라 "레일 클릭 = 캔버스는 그대로 두고 오른쪽에 패널만 열기"로, 메뉴바+상단 툴바를 새로 추가해야 한다. 자세한 확정 스펙·근거는 PRD §3-1·§4-7과 `~/.claude/design-system/projects/pdf-studio.md` 라운드4 참조.
 
 ## 개발 문서 업데이트 규칙
 
