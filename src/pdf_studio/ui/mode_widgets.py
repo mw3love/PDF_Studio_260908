@@ -119,8 +119,10 @@ ANNOTATE_TOOLS: list[tuple[str | None, str, str]] = [
     ("highlight", "하이라이트", "annotate.tool.highlight"),
     ("underline", "밑줄", "annotate.tool.underline"),
     ("strikeout", "취소선", "annotate.tool.strikeout"),
-    ("ink", "잉크", "annotate.tool.ink"),
-    ("shape", "도형", "annotate.tool.shape"),
+    # 표시 라벨만 "펜"/"사각형"으로 바꿈(사용자 피드백, 2026-09-09) — kind="ink"/"shape"
+    # 내부 식별자는 PDF 표준 주석 타입 이름(Ink/Square)과 그대로 맞춰 안 건드림.
+    ("ink", "펜", "annotate.tool.ink"),
+    ("shape", "사각형", "annotate.tool.shape"),
     ("freetext", "텍스트 상자", "annotate.tool.freetext"),
     ("note", "메모", "annotate.tool.note"),
     ("stamp", "스탬프", "annotate.tool.stamp"),

@@ -43,14 +43,19 @@ class PageListWidget(QListWidget):
     def dropEvent(self, event: QDropEvent) -> None:  # noqa: N802
         pos = event.position().toPoint()
         insertion_index = self._resolve_drop_index(pos)
+        print(f"[DEBUG page_list] dropEvent 진입 pos={pos} insertion_index={insertion_index} "
+              f"source_is_self={event.source() is self} currentRow={self.currentRow()}")  # TEMP
 
         if event.source() is self:
             from_index = self.currentRow()
             if from_index < 0:
+                print("[DEBUG page_list] currentRow<0 이라 무시")  # TEMP
                 event.ignore()
                 return
             to_index = insertion_index - 1 if insertion_index > from_index else insertion_index
             event.acceptProposedAction()
+            print(f"[DEBUG page_list] from_index={from_index} to_index={to_index} "
+                  f"(같으면 신호 안 보냄)")  # TEMP
             if to_index != from_index:
                 self.reorder_requested.emit(from_index, to_index)
             return
@@ -63,6 +68,14 @@ class PageListWidget(QListWidget):
                 return
 
         event.ignore()
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802 — TEMP 진단용
+        print(f"[DEBUG page_list] mousePressEvent row={self.indexAt(event.position().toPoint()).row()}")
+        super().mousePressEvent(event)
+
+    def startDrag(self, supportedActions) -> None:  # noqa: N802 — TEMP 진단용
+        print(f"[DEBUG page_list] startDrag 호출됨 (currentRow={self.currentRow()})")
+        super().startDrag(supportedActions)
 
     def _resolve_drop_index(self, pos) -> int:
         """드롭 지점을 list.insert 규약의 위치로. 빈 영역·마지막 줄 아래는 끝에 삽입.

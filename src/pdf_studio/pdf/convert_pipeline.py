@@ -47,6 +47,42 @@ def resolve_output_path(path: Path) -> Path:
         i += 1
 
 
+def _is_lock_error(e: Exception) -> bool:
+    msg = str(e)
+    return "Permission denied" in msg or "cannot remove file" in msg or "used by another" in msg
+
+
+def _save_with_retry(save_fn: Callable[[Path], None], desired_path: Path, attempts: int = 5) -> Path:
+    """desired_path(또는 그 충돌회피본)에 save_fn으로 저장, 잠김이면 다음 후보로 재시도.
+
+    실측(2026-09-09, 사용자 보고) — 우클릭 "PDF Studio로 병합"을 짧은 간격으로 여러 번
+    실행하면(예: 여러 파일조합을 연달아 테스트) 매번 같은 기본 이름("병합.pdf")을 먼저
+    고르는데, 직전 결과가 PDF Studio 창에 열려 있어 잠긴 상태다. `resolve_output_path`가
+    처음 한 번 존재 여부를 확인한 뒤 실제 저장(HWP 변환 등으로 수 초~수십 초 걸림)까지
+    시간차가 있어, 그 사이 동시에 실행 중인 다른 변환·병합이 같은 후보 이름을 먼저
+    차지할 수 있다 — 그 결과가 `code=2: cannot remove file '...': Permission denied`
+    (fitz.Document.save가 기존 파일을 열린 채로 덮어쓰려 할 때의 에러)로 나타남을 재현
+    확인했다. 저장 시점에 다시 한번 잠김을 확인하고, 잠겨 있으면 다음 후보 이름으로
+    넘어가는 재시도 루프로 근본 해결한다."""
+    stem = desired_path.stem
+    suffix = desired_path.suffix
+    parent = desired_path.parent
+    candidate = resolve_output_path(desired_path)
+    for attempt in range(attempts):
+        try:
+            save_fn(candidate)
+            return candidate
+        except Exception as e:
+            if attempt == attempts - 1 or not _is_lock_error(e):
+                raise
+            i = attempt + 1
+            candidate = parent / f"{stem}_{i}{suffix}"
+            while candidate.exists():
+                i += 1
+                candidate = parent / f"{stem}_{i}{suffix}"
+    raise ConversionError(f"저장할 파일명을 찾지 못함(다른 프로그램이 계속 사용 중): {desired_path}")
+
+
 def _wait_for_file(dst: Path, timeout: float = 30.0) -> bool:
     """비동기 프린터 스풀 대비: 파일이 생기고 크기가 안정될 때까지 대기."""
     deadline = time.time() + timeout
@@ -212,12 +248,14 @@ def merge_to_pdf(
     file_paths: List[Path],
     output_path: Path,
     progress_cb: Optional[Callable[[int, int, str], None]] = None,
-) -> List[Tuple[Path, Exception]]:
-    """여러 파일(이미지·PDF·HWP 혼합)을 output_path 하나의 PDF로 순서대로 병합.
+) -> Tuple[Path, List[Tuple[Path, Exception]]]:
+    """여러 파일(이미지·PDF·HWP 혼합)을 output_path(또는 잠겨 있으면 그 다음 후보 이름)
+    하나의 PDF로 순서대로 병합.
 
     HWP는 한컴 COM 1세션으로 임시 PDF 일괄 변환 후 합친다(승인창 1회·성능).
-    반환: [(실패한 path, 예외)] — 개별 실패는 건너뛰고 계속 진행.
-    """
+    반환: (실제로 저장된 경로, [(실패한 path, 예외)]) — 개별 실패는 건너뛰고 계속 진행.
+    저장 경로가 output_path와 다를 수 있다(`_save_with_retry` 참조) — 호출측은 반드시
+    이 반환값을 써야 한다, output_path를 그대로 믿으면 안 된다."""
     hwp_paths = [
         p for p in file_paths
         if p.suffix.lower() in SUPPORTED_HWP_SUFFIXES and p.exists()
@@ -285,7 +323,7 @@ def merge_to_pdf(
             # 이 원시 예외 대신 다른 실패들과 같은 형태(ConversionError)로 통일한다.
             result.close()
             raise ConversionError("병합할 파일이 하나도 성공하지 못함")
-        result.save(str(output_path))
+        saved_path = _save_with_retry(lambda p: result.save(str(p)), output_path)
         result.close()
     finally:
         for tp in temp_pdfs:
@@ -293,4 +331,4 @@ def merge_to_pdf(
                 tp.unlink(missing_ok=True)
             except Exception:
                 pass
-    return errors
+    return saved_path, errors

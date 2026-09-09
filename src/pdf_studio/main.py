@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtWidgets import QApplication, QMessageBox
@@ -47,12 +48,19 @@ def _convert_paths(paths: list[Path]) -> Path | None:
 
 
 def _merge_paths(paths: list[Path]) -> Path | None:
-    """우클릭 'PDF Studio로 병합' — 선택된 파일들을 한 PDF로 합쳐서 연다."""
+    """우클릭 'PDF Studio로 병합' — 선택된 파일들을 한 PDF로 합쳐서 연다.
+
+    기본 파일명에 타임스탬프를 넣는다 — 실측(2026-09-09, 사용자 보고): 항상 "병합.pdf"
+    하나로 고정해두면, 직전 테스트의 결과가 아직 PDF Studio 창에 열려 있는 상태(=잠김)로
+    같은 이름을 다시 병합할 때마다 걸려서 `code=2: cannot remove file ...: Permission
+    denied`로 실패했다. 타임스탬프로 기본 충돌 빈도를 크게 낮추고, `merge_to_pdf` 내부의
+    `_save_with_retry`가 그래도 남는 충돌(예: 같은 초에 두 번 실행)을 재시도로 흡수한다."""
     if not paths:
         return None
-    output = convert_pipeline.resolve_output_path(paths[0].parent / "병합.pdf")
+    default_name = f"병합_{datetime.now():%Y%m%d_%H%M%S}.pdf"
+    output = paths[0].parent / default_name
     try:
-        errors = convert_pipeline.merge_to_pdf(paths, output)
+        saved_path, errors = convert_pipeline.merge_to_pdf(paths, output)
     except Exception as e:  # noqa: BLE001 — 전부 실패(0쪽) 등 merge_to_pdf 자체가 던지는
         # 예외까지 여기서 잡아야 한다 — 안 잡으면 QApplication.exec() 전에 죽어 창이
         # 아예 안 뜬다(자기검토로 발견·재현: fitz.Document.save()는 0쪽 문서에서
@@ -60,7 +68,7 @@ def _merge_paths(paths: list[Path]) -> Path | None:
         _report_errors([(paths[0], e)], "병합")
         return None
     _report_errors(errors, "병합")
-    return output if output.exists() else None
+    return saved_path
 
 
 def main(argv: list[str] | None = None) -> int:
