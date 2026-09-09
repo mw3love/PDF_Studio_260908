@@ -193,6 +193,16 @@ class PdfDocument:
         # 유지하고 구조 편집 시 함께 비운다. 로컬 실행(무료, ~0.8초/쪽)이라 과금 문제는
         # 없지만, 검색을 반복할 때마다 재실행하면 매번 그 지연이 나므로 그래도 캐시한다.
         self._ocr_word_cache: dict[int, list[ocr_pipeline.TesseractWord]] = {}
+        # LLM 텍스트×Tesseract bbox 정렬 결과 세션 캐시(M6c) — 위 둘을 조합한 것이라
+        # 로컬 연산(difflib)이지만, 검색을 반복할 때마다 다시 정렬하지 않도록 같은 이유로
+        # 캐시한다.
+        self._ocr_aligned_cache: dict[int, list[ocr_pipeline.AlignedWord]] = {}
+        # 이 세션에서 이미 OCR 경로를 탄 적 있는 페이지 인덱스(M6c) — 검증된 단어만
+        # 심는 투명 레이어(M6c)가 page.get_text()를 즉시 non-empty로 바꿔버려
+        # is_scanned_page()가 다음 호출부터 False를 주는 문제를 세션 내에서는 우회한다
+        # (search_document 참조). 문서를 다시 열면(새 PdfDocument) 이 세트도 비므로
+        # 정렬 실패 구간의 폴백은 세션이 바뀌면 더 이상 못 찾는다 — 알려진 한계.
+        self._ocr_processed_pages: set[int] = set()
 
     @property
     def is_dirty(self) -> bool:
@@ -244,11 +254,14 @@ class PdfDocument:
     def search_document(self, query: str) -> list[tuple[int, QRectF | None]]:
         """문서 전체에서 검색 — (페이지 인덱스, bbox|None) 목록, 페이지 순 그대로.
 
-        텍스트 PDF(또는 M6b가 이미 투명 텍스트 레이어를 심어둔 스캔 페이지)는 search_for의
-        정확한 bbox를 그대로 쓴다. 아직 텍스트가 없는 스캔 페이지는:
-        - Tesseract 준비됨(M6b) → 단어 bbox로 직접 매칭(정확한 하이라이트, recall ~92% —
-          §4-5 "Tesseract는 좌표가 맞고 텍스트가 8% 틀림") + 이 페이지에 투명 텍스트
-          레이어를 심어 다음부터는 이 분기 자체를 안 타게 한다.
+        텍스트 PDF는 search_for의 정확한 bbox를 그대로 쓴다. 스캔 페이지(투명 텍스트
+        레이어가 이미 있어도 이번 세션에서 그 레이어를 이 메서드로 심었다면 포함,
+        `_ocr_processed_pages` 참조)는:
+        - Tesseract 준비됨(M6b) → 게이트웨이 LLM 텍스트와 정렬(M6c, §4-5·§9)해 텍스트가
+          검증된 단어만으로 매칭(정확한 하이라이트, 첫 호출 시 그 단어들로 투명 텍스트
+          레이어를 심어 다음부터는 native search_for가 바로 잡아냄). 정렬된 구간에서
+          못 찾으면 LLM 전체 텍스트로 페이지 단위 폴백(정렬 실패 구간도 페이지는 찾히게
+          — bbox=None).
         - Tesseract 미설치 → M6a로 폴백(게이트웨이 텍스트, 페이지 단위 매치, bbox=None,
           하이라이트 없음).
 
@@ -262,15 +275,32 @@ class PdfDocument:
                 results.extend((index, rect) for rect in page_rects)
                 continue
             page = self._doc[index]
-            if not ocr_pipeline.is_scanned_page(page):
+            # self-review에서 실측으로 발견: 검증된 단어만 텍스트 레이어에 심으면(M6c)
+            # page.get_text()가 즉시 non-empty가 돼 is_scanned_page()가 True→False로
+            # 바뀐다 — 그러면 바로 다음 검색부터 "정렬 실패 구간" 페이지 단위 폴백이
+            # 안 타서(스캔 아님으로 오판, 이 페이지를 건너뜀) 같은 세션 안에서도 방금
+            # 만든 폴백 경로가 무효화되는 버그가 있었다. 이 세션에서 이미 OCR을 거친
+            # 페이지는(_ocr_processed_pages) get_text() 상태와 무관하게 계속 스캔
+            # 경로로 취급해 폴백을 유지한다.
+            was_ocr_page = index in self._ocr_processed_pages or ocr_pipeline.is_scanned_page(
+                page
+            )
+            if not was_ocr_page:
                 continue
             if ocr_pipeline.is_tesseract_ready():
-                words = self._scanned_page_words(index)
-                self._ensure_ocr_text_layer(index, words)
-                matches = self._match_ocr_words(words, query)
+                aligned = self._aligned_ocr_words(index)
+                self._ensure_ocr_text_layer(index, aligned)
+                self._ocr_processed_pages.add(index)
+                matched_words = [aw.word for aw in aligned if aw.matched]
+                matches = self._match_ocr_words(matched_words, query)
                 if matches:
                     results.extend((index, rect) for rect in matches)
+                elif query.lower() in self._scanned_page_text(index).lower():
+                    results.append((index, None))
             elif query.lower() in self._scanned_page_text(index).lower():
+                # Tesseract 미설치 경로는 텍스트를 안 심으므로 get_text()가 계속 비어
+                # is_scanned_page()가 앞으로도 그대로 True — _ocr_processed_pages에 넣을
+                # 필요 없음(위 M6c 경로와 달리 상태가 안 바뀜).
                 results.append((index, None))
         return results
 
@@ -298,14 +328,40 @@ class PdfDocument:
                 self._ocr_word_cache[index] = []
         return self._ocr_word_cache[index]
 
-    def _ensure_ocr_text_layer(self, index: int, words: list[ocr_pipeline.TesseractWord]) -> None:
-        """이 페이지에 투명 텍스트 레이어를 한 번만 심는다(M6b, PRD §4-5 "OCR은 비파괴 —
-        원본 이미지 유지, 투명 텍스트 레이어만 덧씌운다"). render_mode=3(칠도 획도 없음)이라
-        화면엔 아무 변화가 없음을 실측 확인(2x 렌더 픽셀 diff 0바이트) — 대신 이후
-        search_page()/get_text()가 이 페이지를 일반 텍스트 페이지처럼 찾아낸다.
+    def _aligned_ocr_words(self, index: int) -> list[ocr_pipeline.AlignedWord]:
+        """Tesseract 단어(M6b)를 게이트웨이 LLM 텍스트(M6a)와 정렬한 결과(M6c) — 세션
+        캐시. 게이트웨이가 실패해 LLM 텍스트가 비어 있으면 align_words_with_llm_text가
+        자체적으로 전부 matched=True(M6b 수준 폴백)를 돌려준다."""
+        if index not in self._ocr_aligned_cache:
+            words = self._scanned_page_words(index)
+            llm_text = self._scanned_page_text(index)
+            self._ocr_aligned_cache[index] = ocr_pipeline.align_words_with_llm_text(
+                words, llm_text
+            )
+        return self._ocr_aligned_cache[index]
+
+    def _ensure_ocr_text_layer(
+        self, index: int, aligned_words: list[ocr_pipeline.AlignedWord]
+    ) -> None:
+        """이 페이지에 투명 텍스트 레이어를 한 번만 심는다(M6b→M6c, PRD §4-5 "OCR은
+        비파괴 — 원본 이미지 유지, 투명 텍스트 레이어만 덧씌운다"). render_mode=3(칠도
+        획도 없음)이라 화면엔 아무 변화가 없음을 실측 확인(2x 렌더 픽셀 diff 0바이트) —
+        대신 이후 search_page()/get_text()가 이 페이지를 일반 텍스트 페이지처럼 찾아낸다.
+
+        M6c부터는 aligned_words 중 matched=True(LLM 텍스트와 정렬 확인된) 단어만 심는다 —
+        Tesseract 원문을 그대로 심던 M6b와 달리, 텍스트 자체가 검증된 것만 영구 레이어에
+        넣어 정확성을 우선한다(사용자 확인 2026-09-09). 정렬 안 된 8% 구간은 이 페이지의
+        영구 레이어에는 없지만, search_document()의 페이지 단위 폴백(LLM 전체 텍스트)이
+        이 세션 동안은 계속 찾아준다(`_ocr_processed_pages`로 get_text() 상태와 무관하게
+        스캔 경로 유지 — self-review에서 이 레이어 삽입 직후 바로 폴백이 죽는 버그를
+        실측으로 발견해 고침). 문서를 다시 열면(새 PdfDocument, 세션 캐시 없음) 이
+        페이지는 이미 텍스트가 있는 일반 PDF로 보이므로 그 폴백은 더 이상 안 됨(알려진
+        한계) — 정렬로 검증된 부분은 네이티브 검색으로 여전히 정확히 찾힘.
 
         conf가 CONF_THRESHOLD 미만인 단어는 심지 않는다 — bbox 위치 자체가 신뢰 안 되는
-        이상치라 텍스트 레이어에도 넣을 이유가 없다(§4-5 conf=0 사례).
+        이상치라 텍스트 레이어에도 넣을 이유가 없다(§4-5 conf=0 사례). 게이트웨이가 실패해
+        정렬이 통째로 불가능했던 페이지는 _aligned_ocr_words가 전부 matched=True를 주므로
+        (M6b 폴백) 이 조건은 실질적으로 conf 필터 하나만 적용된 M6b와 동일하게 동작한다.
 
         폰트 크기는 bbox 높이가 아니라 **너비**에 맞춰 역산한다(self-review에서 실측
         발견): 높이만으로 크기를 잡으면(예 height*0.8) "korea-s" 폰트의 실제 자간이
@@ -322,7 +378,10 @@ class PdfDocument:
         if page.get_text().strip():
             return  # 이미 텍스트 있음(원래 텍스트 PDF였거나 이전에 레이어를 심어둔 페이지)
         inserted = False
-        for word in words:
+        for aligned in aligned_words:
+            if not aligned.matched:
+                continue
+            word = aligned.word
             if word.conf < ocr_pipeline.CONF_THRESHOLD:
                 continue
             unit_width = fitz.get_text_length(word.text, fontname="korea-s", fontsize=1)
@@ -395,9 +454,9 @@ class PdfDocument:
     # 달라지면) 기존 캐시의 인덱스가 더 이상 같은 페이지를 가리키지 않으므로 항상 전체
     # 캐시를 비운다 — 이 연산들은 프레임마다 일어나지 않으므로 부분 무효화 최적화는 하지
     # 않는다. 디스크 반영은 save()/save_as()(M4)가 담당 — 여기서는 메모리만 바꾼다.
-    # _ocr_text_cache(M6a)·_ocr_word_cache(M6b)도 같은 이유로 함께 비운다 — 안 비우면
-    # 삽입/삭제/순서변경 뒤 인덱스 N의 캐시된 결과가 이제 다른 페이지를 가리키게 된다
-    # (회전은 페이지 내용도 인덱스도 안 바꾸므로 비우지 않는다).
+    # _ocr_text_cache(M6a)·_ocr_word_cache(M6b)·_ocr_aligned_cache(M6c)도 같은 이유로
+    # 함께 비운다 — 안 비우면 삽입/삭제/순서변경 뒤 인덱스 N의 캐시된 결과가 이제 다른
+    # 페이지를 가리키게 된다(회전은 페이지 내용도 인덱스도 안 바꾸므로 비우지 않는다).
 
     def insert_pdf(self, index: int, source_path: Path) -> int:
         """source_path의 모든 페이지를 index 앞에 삽입. 삽입된 페이지 수를 반환한다(undo용)."""
@@ -416,6 +475,8 @@ class PdfDocument:
         self._cache.clear()
         self._ocr_text_cache.clear()
         self._ocr_word_cache.clear()
+        self._ocr_aligned_cache.clear()
+        self._ocr_processed_pages.clear()
         return count
 
     def insert_image(self, index: int, image_path: Path) -> None:
@@ -442,6 +503,8 @@ class PdfDocument:
         self._cache.clear()
         self._ocr_text_cache.clear()
         self._ocr_word_cache.clear()
+        self._ocr_aligned_cache.clear()
+        self._ocr_processed_pages.clear()
 
     def delete_page(self, index: int) -> bytes:
         """index 페이지를 지우고, 되돌릴 수 있도록 그 페이지 하나짜리 PDF 바이트를 반환한다."""
@@ -454,6 +517,8 @@ class PdfDocument:
         self._cache.clear()
         self._ocr_text_cache.clear()
         self._ocr_word_cache.clear()
+        self._ocr_aligned_cache.clear()
+        self._ocr_processed_pages.clear()
         return data
 
     def insert_page_bytes(self, index: int, data: bytes) -> None:
@@ -465,6 +530,8 @@ class PdfDocument:
         self._cache.clear()
         self._ocr_text_cache.clear()
         self._ocr_word_cache.clear()
+        self._ocr_aligned_cache.clear()
+        self._ocr_processed_pages.clear()
 
     def move_page(self, from_index: int, to_index: int) -> None:
         """from_index 페이지를 to_index 위치로 옮긴다 — list.insert와 같은 규약
@@ -481,6 +548,8 @@ class PdfDocument:
         self._cache.clear()
         self._ocr_text_cache.clear()
         self._ocr_word_cache.clear()
+        self._ocr_aligned_cache.clear()
+        self._ocr_processed_pages.clear()
 
     def rotate_page(self, index: int, delta: int) -> int:
         """index 페이지를 delta도(90 단위) 회전하고, 되돌리기용 이전 회전값을 반환한다."""

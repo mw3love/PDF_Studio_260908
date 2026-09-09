@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import base64
 import csv
+import difflib
 import json
 import os
 import shutil
@@ -277,3 +278,50 @@ def run_tesseract_words(page: "fitz.Page", dpi: float = _TESSERACT_DPI) -> list[
         rect = QRectF(left * scale, top * scale, width * scale, height * scale)
         words.append(TesseractWord(text=text, conf=conf, rect=rect))
     return words
+
+
+# ---- 하이브리드 정렬 (M6c, PRD §4-5·§9) ----
+#
+# M6a(게이트웨이 텍스트, ~100% 정확·bbox 없음)와 M6b(Tesseract bbox, 정확한 위치·텍스트
+# 8% 오류)를 문자 단위로 정렬해 두 결손을 동시에 메운다. `difflib.SequenceMatcher`(표준
+# 라이브러리, 손안의 카드 원칙대로 새 의존성 없이 먼저 시도해 충분함을 확인) —
+# Tesseract 단어를 공백으로 이어붙인 haystack과 LLM 텍스트를 정렬해, 두 텍스트가 문자
+# 그대로 일치하는(=신뢰 가능한) 구간에 속한 단어만 matched=True로 표시한다. 부분
+# 겹침(단어 일부만 일치)은 그 단어의 텍스트 자체가 LLM과 다르다는 뜻이므로 통째로
+# 불신한다 — 정확한 하이라이트가 목표이므로 애매하면 버리는 쪽을 택함.
+@dataclass(frozen=True)
+class AlignedWord:
+    word: TesseractWord
+    matched: bool  # True = LLM 텍스트와 정렬 확인됨(텍스트 신뢰 가능)
+
+
+def align_words_with_llm_text(words: list[TesseractWord], llm_text: str) -> list[AlignedWord]:
+    """Tesseract 단어 목록을 LLM 텍스트와 정렬한다.
+
+    llm_text가 비어 있으면(게이트웨이 실패) 정렬 자체가 불가능하므로 전부 matched=True로
+    돌려준다 — M6b 수준(정렬 없이 Tesseract 원문 그대로 신뢰) 동작으로 자연 폴백해
+    게이트웨이 장애가 검색 기능 자체를 M6a 이전 수준으로 퇴행시키지 않는다."""
+    if not llm_text:
+        return [AlignedWord(w, True) for w in words]
+    if not words:
+        return []
+
+    pieces: list[str] = []
+    spans: list[tuple[int, int]] = []
+    cursor = 0
+    for word in words:
+        start = cursor
+        pieces.append(word.text)
+        cursor += len(word.text)
+        spans.append((start, cursor))
+        pieces.append(" ")
+        cursor += 1
+    haystack = "".join(pieces)
+
+    matcher = difflib.SequenceMatcher(None, haystack, llm_text, autojunk=False)
+    blocks = [b for b in matcher.get_matching_blocks() if b.size > 0]
+
+    def is_covered(start: int, end: int) -> bool:
+        return any(a <= start and end <= a + size for a, _b, size in blocks)
+
+    return [AlignedWord(word, is_covered(s, e)) for word, (s, e) in zip(words, spans)]
