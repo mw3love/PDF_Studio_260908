@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
     QMainWindow,
+    QSplitter,
     QStackedWidget,
     QStatusBar,
     QToolButton,
@@ -361,33 +362,35 @@ class MainWindow(QMainWindow):
 
         root.addWidget(self._build_mode_rail())
 
-        # 뼈대 재검토 라운드4(PRD §3-1, 2026-09-09) — 레일 클릭은 더 이상 캔버스 전체를
-        # 바꾸지 않는다. 캔버스(main_area)는 "읽기"(index0=read_view)와 "구성"
-        # (index1=compose_view, 별도 확대 미리보기라 아직 기존 방식대로 전체 교체 —
-        # §3-3의 확대 미리보기를 캔버스 공유로 바꿀지는 별도 확인 필요) 두 상태만 갖고,
-        # "주석"은 캔버스를 안 바꾼 채 옆에 사이드 패널(annotate_view)만 연다.
-        self.annotate_view_container = QWidget(central)
-        annotate_container_layout = QVBoxLayout(self.annotate_view_container)
-        annotate_container_layout.setContentsMargins(0, 0, 0, 0)
-        self.annotate_view_container.setFixedWidth(260)
+        # 뼈대 재검토 라운드4(PRD §3-1·§3-3, 2026-09-09, 사용자 확인 후 §3-3의 "확대
+        # 미리보기" 캔버스를 폐기하고 서랍 방식으로 통일) — 레일 클릭은 캔버스를 안
+        # 바꾸고 사이드 패널만 연다. 세 모드 전부 캔버스는 read_view(뷰어) 하나로
+        # 고정 — 주석·구성은 side_panel_stack의 내용만 바뀐다. 리스트 폭은 §3-3이
+        # 명시한 대로 QSplitter로 가변.
+        self._splitter = QSplitter(Qt.Orientation.Horizontal, central)
 
-        self.main_area = QStackedWidget(central)
+        self.side_panel_stack = QStackedWidget(self._splitter)
+        self._splitter.addWidget(self.side_panel_stack)
+
         self.read_view = ReadModeWidget()
         self.read_view.viewer.zoom_changed.connect(lambda _z: self._refresh_status())
         self.read_view.viewer.page_changed.connect(lambda _p: self._refresh_status())
         self.read_view.viewer.document_opened.connect(lambda _c: self._refresh_status())
         self.read_view.viewer.save_failed.connect(lambda msg: self.statusBar().showMessage(msg, 5000))
-        self.main_area.addWidget(self.read_view)
+        self._splitter.addWidget(self.read_view)
+
         self.annotate_view = AnnotateModeWidget(self.registry, self.undo_stack, self.read_view.viewer)
         self.annotate_view.action_failed.connect(lambda msg: self.statusBar().showMessage(msg, 4000))
-        annotate_container_layout.addWidget(self.annotate_view)
-        self.annotate_view_container.hide()
+        self.side_panel_stack.addWidget(self.annotate_view)  # index 0
         self.compose_view = ComposeModeWidget(self.registry, self.undo_stack, self.read_view.viewer)
         self.compose_view.action_failed.connect(lambda msg: self.statusBar().showMessage(msg, 4000))
-        self.main_area.addWidget(self.compose_view)
+        self.side_panel_stack.addWidget(self.compose_view)  # index 1
+        self.side_panel_stack.hide()
 
-        root.addWidget(self.annotate_view_container)
-        root.addWidget(self.main_area, 1)
+        self._splitter.setStretchFactor(0, 0)
+        self._splitter.setStretchFactor(1, 1)
+        self._splitter.setSizes([260, 840])
+        root.addWidget(self._splitter, 1)
 
         self.setCentralWidget(central)
         self.setStatusBar(QStatusBar(self))
@@ -488,18 +491,20 @@ class MainWindow(QMainWindow):
         self._switch_mode(index)
 
     def _switch_mode(self, index: int) -> None:
+        # 캔버스(read_view)는 세 모드 어디서든 안 바뀐다(라운드4) — 여기서 하는 일은
+        # 사이드 패널(side_panel_stack)의 내용을 고르고 여닫는 것뿐이다.
         self._active_mode = index
-        if index == 1:  # 주석 — 캔버스는 그대로, 사이드 패널만 연다.
-            self.annotate_view_container.show()
+        if index == 1:  # 주석
+            self.side_panel_stack.setCurrentWidget(self.annotate_view)
+            self.side_panel_stack.show()
             self.annotate_view.set_active(True)
-            self.main_area.setCurrentWidget(self.read_view)
-        else:
-            self.annotate_view_container.hide()
+        elif index == 2:  # 구성
+            self.side_panel_stack.setCurrentWidget(self.compose_view)
+            self.side_panel_stack.show()
             self.annotate_view.set_active(False)
-            if index == 2:  # 구성 — ⚠ 아직 기존 방식(캔버스 전체 교체), §3-3 재확인 필요
-                self.main_area.setCurrentWidget(self.compose_view)
-            else:  # 읽기
-                self.main_area.setCurrentWidget(self.read_view)
+        else:  # 읽기
+            self.side_panel_stack.hide()
+            self.annotate_view.set_active(False)
         button = self._mode_group.button(index)
         if button is not None:
             button.setChecked(True)

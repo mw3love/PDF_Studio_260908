@@ -5,7 +5,7 @@ from pathlib import Path
 
 from PIL import Image
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QPixmap, QUndoStack
+from PySide6.QtGui import QColor, QIcon, QUndoStack
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFileDialog,
@@ -18,7 +18,6 @@ from PySide6.QtWidgets import (
     QMenu,
     QSlider,
     QSpinBox,
-    QSplitter,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -495,12 +494,19 @@ class AnnotateModeWidget(QWidget):
 
 
 class ComposeModeWidget(QWidget):
-    """페이지 구성 모드 — 좌측 세로 리스트(폭 가변) + 메인 캔버스 확대 미리보기.
+    """페이지 구성 모드 — 좌측 세로 리스트(폭 가변)만 담당하는 사이드 패널.
 
-    PRD §3-3 확정 골격(2026-09-08 베이크오프). ReadModeWidget이 연 문서와 같은
-    PdfDocument 인스턴스를 공유한다(viewer 참조로 접근) — 페이지 삽입/삭제/회전/순서변경은
-    그 인스턴스를 그 자리에서 바꾸는 편집이라(디스크 저장은 M3 범위 밖, PRD §9), 두 모드가
-    같은 문서를 보려면 새로 열지 않고 이 인스턴스를 그대로 공유해야 한다.
+    PRD §3-3 골격(2026-09-08 베이크오프) + 뼈대 재검토 라운드4(2026-09-09, 사용자
+    확인 후 서랍 방식으로 통일) — ⚠ §3-3이 원래 정했던 "메인 캔버스 확대 미리보기"
+    (별도 QLabel 캔버스)는 라운드4로 폐기됐다. 캔버스는 AnnotateModeWidget과 같은
+    원칙으로 항상 ReadModeWidget이 들고 있고, 이 위젯은 리스트만 그린다 — 행을
+    클릭(포커스)하면 그 페이지로 공유 뷰어를 스크롤 이동시킨다(`viewer.go_to_page`,
+    검색 결과 점프와 같은 경로).
+
+    ReadModeWidget이 연 문서와 같은 PdfDocument 인스턴스를 공유한다(viewer 참조로
+    접근) — 페이지 삽입/삭제/회전/순서변경은 그 인스턴스를 그 자리에서 바꾸는
+    편집이라(디스크 저장은 M3 범위 밖, PRD §9), 두 모드가 같은 문서를 보려면 새로
+    열지 않고 이 인스턴스를 그대로 공유해야 한다.
 
     썸네일은 뷰어(M1)와 같은 PdfDocument.render() 캐시를 그대로 쓴다 — PRD §9 M1 설계
     결정에 "M3 썸네일 캐시가 같은 LRUCache를 공유할 수 있다(강제 아님)"고 이미 적어뒀고,
@@ -529,9 +535,7 @@ class ComposeModeWidget(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
 
-        self._splitter = QSplitter(Qt.Orientation.Horizontal, self)
-
-        self.page_list = PageListWidget(self._splitter)
+        self.page_list = PageListWidget(self)
         self.page_list.setViewMode(QListWidget.ViewMode.IconMode)
         self.page_list.setFlow(QListWidget.Flow.TopToBottom)
         self.page_list.setWrapping(False)
@@ -544,22 +548,12 @@ class ComposeModeWidget(QWidget):
         self.page_list.currentRowChanged.connect(self._on_current_row_changed)
         self.page_list.reorder_requested.connect(self._on_reorder_requested)
         self.page_list.files_dropped.connect(self._on_files_dropped)
-        self._splitter.addWidget(self.page_list)
-
-        self.preview = QLabel("페이지가 없음 — Ctrl+O로 PDF 열기", self._splitter)
-        self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._splitter.addWidget(self.preview)
-
-        self._splitter.setStretchFactor(0, 0)
-        self._splitter.setStretchFactor(1, 1)
-        self._splitter.setSizes([220, 600])
-        self._splitter.splitterMoved.connect(self._on_splitter_moved)
-        layout.addWidget(self._splitter)
+        layout.addWidget(self.page_list)
 
         viewer.document_opened.connect(self._on_document_changed)
         viewer.document_changed.connect(self._on_document_changed)
 
-    # ---- 목록/미리보기 갱신 ----
+    # ---- 목록 갱신 ----
 
     def _on_document_changed(self, _page_count: int) -> None:
         self._rebuild_page_list()
@@ -571,7 +565,6 @@ class ComposeModeWidget(QWidget):
         self.page_list.blockSignals(False)
 
         if document is None or document.page_count == 0:
-            self._refresh_preview()
             return
 
         # M1에서 검증된 "배치 크기만큼 캐시를 키운다" 메커니즘을 그대로 재사용 —
@@ -588,37 +581,22 @@ class ComposeModeWidget(QWidget):
 
         target_row = min(self._focused_index, document.page_count - 1)
         self.page_list.setCurrentRow(target_row)
-        self._refresh_preview()
 
     def _on_current_row_changed(self, row: int) -> None:
+        # 행 클릭(포커스) = 공유 캔버스를 그 페이지로 스크롤 이동(라운드4 — 별도
+        # 확대 미리보기 캔버스 대신, 검색 결과 점프와 같은 경로를 재사용).
         self._focused_index = max(row, 0)
-        self._refresh_preview()
-
-    def _on_splitter_moved(self, _pos: int, _index: int) -> None:
-        list_width = self.page_list.viewport().width()
-        self.page_list.setIconSize(QSize(max(40, list_width - 16), self.THUMBNAIL_MAX_HEIGHT))
-        self._refresh_preview()
+        if row >= 0:
+            self._viewer.go_to_page(row)
 
     def resizeEvent(self, event) -> None:  # noqa: N802 — Qt 오버라이드 이름 규약
+        """리스트 폭이 가변(§3-3)이므로 폭에 비례해 썸네일 크기를 다시 잡는다 — 이전엔
+        내부 QSplitter의 splitterMoved가 이 역할을 했지만, 미리보기 캔버스가 없어진
+        지금은 이 패널 자체의 폭(리스트가 곧 이 위젯 전체 너비)이 그 신호를 대신한다."""
         super().resizeEvent(event)
-        self._refresh_preview()
-
-    def _refresh_preview(self) -> None:
-        document = self._viewer.document
-        row = self.page_list.currentRow()
-        if document is None or not (0 <= row < document.page_count):
-            self.preview.setText("페이지가 없음 — Ctrl+O로 PDF 열기")
-            self.preview.setPixmap(QPixmap())
-            return
-        pixmap = document.render(row)
-        self.preview.setText("")
-        self.preview.setPixmap(
-            pixmap.scaled(
-                self.preview.size(),
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-        )
+        list_width = self.page_list.viewport().width()
+        if list_width > 0:
+            self.page_list.setIconSize(QSize(max(40, list_width - 16), self.THUMBNAIL_MAX_HEIGHT))
 
     # ---- 우클릭 메뉴 (PRD §3-3 — 행 전체가 타겟) ----
 
