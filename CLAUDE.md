@@ -95,7 +95,7 @@ HWP COM 로직은 **복사해서** 이식했다(공용 패키지화는 두 앱�
 - **PySide6 (Qt, LGPL)** — GUI 셸. `QGraphicsView`가 줌·팬·오버레이·좌표변환 제공. **PyQt6는 GPL이므로 금지.**
 - **PyMuPDF (fitz)** — PDF 코어. 1.28.0/MuPDF 1.29.0에서 주석·회전·검색·삽입 API 모두 확인됨.
 - **Pillow + numpy** — 사인 이미지 배경 제거(알파 추출).
-- **pywin32 (win32com)** — HWP↔PDF (한컴 설치 PC 한정).
+- **pywin32 (win32com)** — HWP→PDF 단방향(한컴 설치 PC 한정, M7 §4-8 F7).
 - **Tesseract 5.4.0** — OCR **좌표** 공급 전용(**선택 설치**, 동봉 안 함 — 223MB). 텍스트는 게이트웨이 비전 LLM이 더 정확하다.
   - ⚠ 필수 옵션 `-l kor+eng --psm 6` + 입력 300dpi. **psm 기본값(3)을 쓰면 92% → 59%로 떨어진다.**
   - `kor.traineddata`는 미동봉이라 별도 다운로드(`fast` 1.6MB 권장). conf 낮은 단어는 좌표가 어긋나므로 하이라이트에서 제외.
