@@ -39,6 +39,12 @@ class LRUCache(Generic[K, V]):
     def clear(self) -> None:
         self._data.clear()
 
+    def invalidate(self, key: K) -> None:
+        """특정 키만 비운다(evict 콜백 호출 안 함 — 페이지가 없어진 게 아니라 내용만
+        바뀐 경우라 "플레이스홀더로 되돌리기"가 필요 없다. M5 스탬프가 페이지 콘텐츠에
+        직접 이미지를 구워 넣을 때, 그 한 페이지의 캐시된 픽스맵만 무효화하는 용도)."""
+        self._data.pop(key, None)
+
     def set_on_evict(self, callback: Optional[Callable[[K, V], None]]) -> None:
         self._on_evict = callback
 

@@ -268,6 +268,7 @@ class MainWindow(QMainWindow):
             ("shape", "도형 도구", "annotate.tool.shape"),
             ("freetext", "텍스트 상자 도구", "annotate.tool.freetext"),
             ("note", "메모 도구", "annotate.tool.note"),
+            ("stamp", "스탬프 도구", "annotate.tool.stamp"),
         ]:
             self.registry.register(
                 Command(
@@ -364,6 +365,7 @@ class MainWindow(QMainWindow):
         self.read_view.viewer.save_failed.connect(lambda msg: self.statusBar().showMessage(msg, 5000))
         self.stack.addWidget(self.read_view)
         self.annotate_view = AnnotateModeWidget(self.registry, self.undo_stack, self.read_view.viewer)
+        self.annotate_view.action_failed.connect(lambda msg: self.statusBar().showMessage(msg, 4000))
         self.stack.addWidget(self.annotate_view)
         self.compose_view = ComposeModeWidget(self.registry, self.undo_stack, self.read_view.viewer)
         self.compose_view.action_failed.connect(lambda msg: self.statusBar().showMessage(msg, 4000))

@@ -355,10 +355,14 @@ class PdfViewerWidget(QGraphicsView):
         self.clear_annotation_overlays()
         if self._document is None:
             return
-        for page_index, rect, kind, strokes in self._document.iter_all_annotation_rects():
+        for page_index, rect, kind, strokes, color in self._document.iter_all_annotation_rects():
             if not (0 <= page_index < len(self._slots)):
                 continue
             fill, stroke = ANNOTATION_OVERLAY_STYLE.get(kind, ANNOTATION_OVERLAY_STYLE[None])
+            if color is not None:
+                # 이 주석이 실제로 저장한 색(M5 공통 색 스트립) — 고정 스타일보다 우선한다,
+                # 안 그러면 "파란 밑줄을 골랐는데 화면엔 항상 같은 색으로 보임" 불일치가 난다.
+                stroke = QColor.fromRgbF(color[0], color[1], color[2])
             background = self._slots[page_index].background
             item: QGraphicsRectItem | QGraphicsPathItem
             if strokes:
@@ -417,8 +421,10 @@ class PdfViewerWidget(QGraphicsView):
         if hit is None:
             return
         page_index, local_pos = hit
-        if self._draw_tool == "note":
-            self.annotation_gesture_completed.emit("note", page_index, local_pos)
+        if self._draw_tool in ("note", "stamp"):
+            # 드래그 없이 클릭 한 번으로 배치(PRD §4-4 F3 "클릭 후 페이지에 배치") — 크기는
+            # AnnotateModeWidget이 기억해 둔 마지막 배치 크기로 이 점을 중심으로 계산한다.
+            self.annotation_gesture_completed.emit(self._draw_tool, page_index, local_pos)
             return
         self._drag_page_index = page_index
         self._drag_start = local_pos

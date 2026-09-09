@@ -22,6 +22,7 @@ class AddAnnotationCommand(QUndoCommand):
         geometry: object,
         content: str,
         on_changed: OnChanged,
+        color: tuple[float, float, float] | None = None,
     ):
         super().__init__(f"{ANNOTATION_KIND_LABELS.get(kind, kind)} 추가")
         self._document = document
@@ -29,6 +30,7 @@ class AddAnnotationCommand(QUndoCommand):
         self._kind = kind
         self._geometry = geometry
         self._content = content
+        self._color = color
         self._on_changed = on_changed
         self._annotation_id: str | None = None
 
@@ -43,7 +45,7 @@ class AddAnnotationCommand(QUndoCommand):
 
     def redo(self) -> None:
         self._annotation_id = self._document.add_annotation(
-            self._page_index, self._kind, self._geometry, self._content
+            self._page_index, self._kind, self._geometry, self._content, self._color
         )
         self._on_changed()
 
@@ -69,6 +71,7 @@ class DeleteAnnotationCommand(QUndoCommand):
         geometry: object,
         content: str,
         on_changed: OnChanged,
+        color: tuple[float, float, float] | None = None,
     ):
         super().__init__(f"{ANNOTATION_KIND_LABELS.get(kind, kind)} 삭제")
         self._document = document
@@ -77,6 +80,7 @@ class DeleteAnnotationCommand(QUndoCommand):
         self._kind = kind
         self._geometry = geometry
         self._content = content
+        self._color = color
         self._on_changed = on_changed
 
     def redo(self) -> None:
@@ -85,6 +89,6 @@ class DeleteAnnotationCommand(QUndoCommand):
 
     def undo(self) -> None:
         self._annotation_id = self._document.add_annotation(
-            self._page_index, self._kind, self._geometry, self._content
+            self._page_index, self._kind, self._geometry, self._content, self._color
         )
         self._on_changed()

@@ -52,6 +52,7 @@ ANNOTATION_KIND_LABELS = {
     "shape": "도형",
     "freetext": "텍스트 상자",
     "note": "메모",
+    "stamp": "스탬프",
 }
 
 # 주석 기본색(0~1 RGB, fitz 관례). 코랄(#da7756)은 크롬 강조색이라 문서 위에 그려지는
@@ -61,6 +62,31 @@ _UNDERLINE_COLOR = (0.15, 0.4, 0.95)
 _STRIKEOUT_COLOR = (0.9, 0.2, 0.2)
 _SHAPE_COLOR = (0.85, 0.47, 0.34)  # 코랄과 가깝지만 살짝 진하게 — 도형 테두리 전용
 _INK_COLOR = (0.05, 0.05, 0.05)
+
+# 사용자가 색을 고를 수 있는 종류(M5 — CLAUDE.md "공통 색 스트립" 결정). 하이라이트는
+# 관례상 노란색 고정이 자연스러워 빠졌다(바꾸고 싶다는 요구가 없었음). 각 주석은 생성
+# 시점에 고른 색을 그 자신의 PDF 객체에 개별로 저장한다(fitz의 본래 동작 그대로) —
+# "팔레트"는 그 선택을 위한 공통 UI일 뿐 전역 설정이 아니다.
+COLOR_ADJUSTABLE_KINDS = {"underline", "strikeout", "shape", "ink", "stamp"}
+_DEFAULT_COLOR_BY_KIND = {
+    "underline": _UNDERLINE_COLOR,
+    "strikeout": _STRIKEOUT_COLOR,
+    "shape": _SHAPE_COLOR,
+    "ink": _INK_COLOR,
+}
+
+# 스탬프(M5, PRD §4-4 F3)는 fitz에 "임의 이미지를 담는 주석" API가 없어(실측 확인 —
+# Annot에는 색·테두리·불투명도만 있고 이미지 삽입 수단이 없음) 두 겹으로 구현한다:
+# ① 실제 그림은 페이지 콘텐츠에 통째로 굽는다(page.insert_image) — 그래야 다른 뷰어에서도
+#    보이고 M3 썸네일(render())에도 그냥 나온다. ② 그 그림의 "신원"(삭제·undo 대상 식별)은
+#    빈 사각형 주석(Square, 테두리·채우기·불투명도 0 + Hidden/NoView 플래그)을 같은 자리에
+#    겹쳐 만들어 annotation_id(/NM)로 추적한다 — 이 /NM 추적은 M4에서 이미 "페이지가
+#    바이트로 복사됐다 되돌아와도 살아남는다"고 실측 검증된 경로를 그대로 재사용하는 것
+#    (AnnotationEntry 문서 참조). 이미지 자체의 xref는 페이지 복사 때 새로 매겨지므로
+#    (실측 확인) 저장해두지 않고, 지울 때마다 이 사각형의 rect로 다시 찾는다
+#    (_find_costamp_image_xref) — xref를 아예 신뢰하지 않으므로 이 문제가 원천적으로 없다.
+_STAMP_MARKER = "\x01PDFSTUDIO_STAMP\x01"
+_STAMP_IMAGE_RECT_TOLERANCE_PT = 2.0
 
 
 @dataclass(frozen=True)
@@ -77,10 +103,11 @@ class AnnotationEntry:
 
     page_index: int
     annotation_id: str
-    kind: str  # ANNOTATION_TYPE_TO_KIND의 값 중 하나
+    kind: str  # ANNOTATION_TYPE_TO_KIND의 값 중 하나, 또는 "stamp"
     content: str
     rect: QRectF  # 페이지-로컬 pt, 오버레이 그리기·점프용(모든 kind 공통)
-    geometry: object  # QRectF(highlight/underline/strikeout/shape/freetext) | list[list[QPointF]](ink) | QPointF(note)
+    geometry: object  # QRectF(highlight/underline/strikeout/shape/freetext) | list[list[QPointF]](ink) | QPointF(note) | tuple[QRectF, bytes](stamp — rect, 배치된 최종 PNG 바이트)
+    color: tuple[float, float, float] | None = None  # COLOR_ADJUSTABLE_KINDS만 값이 있음(M5)
 
 
 def classify_insertable(path: Path) -> str | None:
@@ -95,6 +122,42 @@ def classify_insertable(path: Path) -> str | None:
 
 def _qrectf_to_fitz(rect: QRectF) -> fitz.Rect:
     return fitz.Rect(rect.left(), rect.top(), rect.right(), rect.bottom())
+
+
+def _find_stamp_image_info(page: "fitz.Page", anchor_rect: "fitz.Rect") -> tuple | None:
+    """anchor_rect(스탬프 식별용 사각형 주석의 rect)와 같은 자리에 있는 콘텐츠 이미지의
+    get_images() 항목(xref, smask_xref, ...)을 찾는다. xref는 페이지가 복사되면 새로
+    매겨지므로(실측 확인) 절대 저장해두지 않고 매번 이렇게 위치로 다시 찾는다 —
+    tolerance는 Square 주석 생성 시 fitz가 테두리 여백만큼 rect를 살짝 부풀리는 것
+    (실측 확인)을 흡수하기 위함."""
+    tol = _STAMP_IMAGE_RECT_TOLERANCE_PT
+    for image_info in page.get_images():
+        xref = image_info[0]
+        for image_rect in page.get_image_rects(xref):
+            if (
+                abs(image_rect.x0 - anchor_rect.x0) <= tol
+                and abs(image_rect.y0 - anchor_rect.y0) <= tol
+                and abs(image_rect.x1 - anchor_rect.x1) <= tol
+                and abs(image_rect.y1 - anchor_rect.y1) <= tol
+            ):
+                return image_info
+    return None
+
+
+def _extract_stamp_image_png(fitz_doc: "fitz.Document", image_info: tuple) -> bytes:
+    """스탬프 이미지를 투명도(알파/소프트마스크)까지 포함한 RGBA PNG로 복원한다.
+
+    실측으로 발견: `Document.extract_image(xref)`나 `fitz.Pixmap(doc, xref)` 둘 다 RGB
+    기본 이미지만 돌려주고 소프트마스크(알파)는 별도 객체라 빠진다(undo-of-delete로
+    되살리면 투명한 사인 모양이 아니라 꽉 찬 검정 사각형이 되는 버그로 발견) —
+    get_images()의 두 번째 값(smask xref)으로 마스크 픽스맵을 따로 만들어
+    `fitz.Pixmap(rgb, mask)`로 합쳐야 알파가 복원된다."""
+    xref, smask_xref = image_info[0], image_info[1]
+    rgb_pixmap = fitz.Pixmap(fitz_doc, xref)
+    if smask_xref:
+        mask_pixmap = fitz.Pixmap(fitz_doc, smask_xref)
+        rgb_pixmap = fitz.Pixmap(rgb_pixmap, mask_pixmap)
+    return rgb_pixmap.tobytes("png")
 
 
 class PdfOpenError(Exception):
@@ -277,7 +340,14 @@ class PdfDocument:
     # 픽스맵에 안 구워지고, PdfViewerWidget이 오버레이 아이템으로 그린다. 그래서 이 아래
     # 메서드들은 self._cache.clear()를 호출하지 않는다(M3 구조 편집과의 의도적 차이).
 
-    def add_annotation(self, page_index: int, kind: str, geometry: object, content: str = "") -> str:
+    def add_annotation(
+        self,
+        page_index: int,
+        kind: str,
+        geometry: object,
+        content: str = "",
+        color: tuple[float, float, float] | None = None,
+    ) -> str:
         """kind별로 알맞은 fitz 주석을 만들고 annotation_id(고유 `/NM`)를 반환한다(undo가
         삭제 대상을 찾는 키 — xref가 아니다: 페이지가 통째로 복사됐다 되돌아오는 경우
         (M3 페이지 삭제 undo)에도 살아남는 값이어야 해서 xref 대신 이 방식을 쓴다.
@@ -285,21 +355,24 @@ class PdfDocument:
 
         geometry 타입은 kind에 달렸다 — highlight/underline/strikeout/shape/freetext는
         QRectF(페이지-로컬 pt), ink는 list[list[QPointF]](스트로크 목록), note는
-        QPointF(아이콘이 놓일 위치). list_annotations()가 돌려주는 AnnotationEntry.geometry를
-        그대로 다시 넘기면 삭제된 주석을 복원할 수 있다(DeleteAnnotationCommand.undo)."""
+        QPointF(아이콘이 놓일 위치), stamp는 tuple[QRectF, bytes](배치 rect, 최종 합성
+        PNG 바이트 — 색 치환·회전·투명도는 호출자가 이미 다 입힌 뒤 넘긴다). color는
+        COLOR_ADJUSTABLE_KINDS에서만 의미 있고 None이면 그 kind의 기본색을 쓴다(M5).
+        list_annotations()가 돌려주는 AnnotationEntry.geometry를 그대로 다시 넘기면
+        삭제된 주석을 복원할 수 있다(DeleteAnnotationCommand.undo)."""
         page = self._doc[page_index]
         if kind == "highlight":
             annot = page.add_highlight_annot(quads=_qrectf_to_fitz(geometry))
             annot.set_colors(stroke=_HIGHLIGHT_COLOR)
         elif kind == "underline":
             annot = page.add_underline_annot(quads=_qrectf_to_fitz(geometry))
-            annot.set_colors(stroke=_UNDERLINE_COLOR)
+            annot.set_colors(stroke=color or _UNDERLINE_COLOR)
         elif kind == "strikeout":
             annot = page.add_strikeout_annot(quads=_qrectf_to_fitz(geometry))
-            annot.set_colors(stroke=_STRIKEOUT_COLOR)
+            annot.set_colors(stroke=color or _STRIKEOUT_COLOR)
         elif kind == "shape":
             annot = page.add_rect_annot(_qrectf_to_fitz(geometry))
-            annot.set_colors(stroke=_SHAPE_COLOR)
+            annot.set_colors(stroke=color or _SHAPE_COLOR)
         elif kind == "freetext":
             annot = page.add_freetext_annot(_qrectf_to_fitz(geometry), content)
         elif kind == "note":
@@ -308,11 +381,21 @@ class PdfDocument:
         elif kind == "ink":
             strokes = [[(p.x(), p.y()) for p in stroke] for stroke in geometry]  # type: ignore[union-attr]
             annot = page.add_ink_annot(strokes)
-            annot.set_colors(stroke=_INK_COLOR)
+            annot.set_colors(stroke=color or _INK_COLOR)
             annot.set_border(width=2)
+        elif kind == "stamp":
+            rect_obj, image_bytes = geometry  # type: ignore[misc]
+            fitz_rect = _qrectf_to_fitz(rect_obj)
+            page.insert_image(fitz_rect, stream=image_bytes)
+            self._cache.invalidate(page_index)  # 실제 픽셀 내용이 바뀌었으므로(다른 6종과의 의도적 차이)
+            annot = page.add_rect_annot(fitz_rect)
+            annot.set_border(width=0)
+            annot.set_opacity(0)
+            annot.set_flags(fitz.PDF_ANNOT_IS_HIDDEN | fitz.PDF_ANNOT_IS_NO_VIEW)
+            annot.set_info(content=_STAMP_MARKER)
         else:
             raise ValueError(f"알 수 없는 주석 종류: {kind}")
-        if content and kind not in ("freetext", "note"):
+        if content and kind not in ("freetext", "note", "stamp"):
             annot.set_info(content=content)
         annotation_id = uuid.uuid4().hex
         annot.set_name(annotation_id)
@@ -330,59 +413,95 @@ class PdfDocument:
         아님" 예외로 앱 전체가 죽었다(재현·확인함). `/NM`은 이 복사를 그대로 통과하는
         게 확인돼(실측) 지금은 이걸 키로 쓴다 — 그래도 False 반환 경로는 남겨둔다.
         같은 종류의 아직 못 찾은 경로가 또 있을 수 있고, 예외로 죽는 것보다는
-        "이 주석은 이미 없음"으로 조용히 넘어가는 쪽이 훨씬 안전한 실패 모드라서다."""
+        "이 주석은 이미 없음"으로 조용히 넘어가는 쪽이 훨씬 안전한 실패 모드라서다.
+
+        스탬프(M5)는 식별용 사각형 주석과 별개로 페이지 콘텐츠에 구워둔 이미지도 같이
+        지운다 — 안 지우면 "목록에서는 삭제됐는데 그림은 그대로 남는" 상태가 된다."""
         page = self._doc[page_index]
         for annot in page.annots():
             if annot.info.get("name") == annotation_id:
+                if annot.info.get("content") == _STAMP_MARKER:
+                    image_info = _find_stamp_image_info(page, annot.rect)
+                    if image_info is not None:
+                        page.delete_image(image_info[0])
+                    self._cache.invalidate(page_index)
                 page.delete_annot(annot)
                 self._dirty = True
                 return True
         return False
 
     def list_annotations(self) -> list[AnnotationEntry]:
-        """주석 목록 패널이 쓰는 목록 — 이 앱이 아는 7종만 대상(PRD §4-7). 인식 못 하는
-        타입은 여기서 제외되지만(삭제·재생성 규약이 없음) 화면에서는 여전히 보인다 —
-        iter_all_annotation_rects()가 이것과 별개로 페이지의 모든 주석을 그린다."""
+        """주석 목록 패널이 쓰는 목록 — 이 앱이 아는 7종+스탬프만 대상(PRD §4-7, §4-4).
+        인식 못 하는 타입은 여기서 제외되지만(삭제·재생성 규약이 없음) 화면에서는 여전히
+        보인다 — iter_all_annotation_rects()가 이것과 별개로 페이지의 모든 주석을 그린다."""
         entries: list[AnnotationEntry] = []
         for page_index in range(self.page_count):
             page = self._doc[page_index]
             for annot in page.annots():
-                kind = ANNOTATION_TYPE_TO_KIND.get(annot.type[1])
-                if kind is None:
-                    continue
                 annotation_id = annot.info.get("name")
                 if not annotation_id:
                     continue  # 이 앱이 만들지 않은(NM 없는) 동종 타입 — 삭제 대상 아님
+                content_raw = annot.info.get("content", "")
+                is_stamp = content_raw == _STAMP_MARKER
+                kind = "stamp" if is_stamp else ANNOTATION_TYPE_TO_KIND.get(annot.type[1])
+                if kind is None:
+                    continue
                 r = annot.rect
                 rect = QRectF(r.x0, r.y0, r.width, r.height)
-                content = annot.info.get("content", "")
-                if kind == "ink":
-                    geometry: object = [
-                        [QPointF(x, y) for x, y in stroke] for stroke in annot.vertices
-                    ]
+                color: tuple[float, float, float] | None = None
+                if kind in COLOR_ADJUSTABLE_KINDS and kind != "stamp":
+                    stroke = annot.colors.get("stroke")
+                    if stroke:
+                        color = tuple(stroke)
+                if is_stamp:
+                    content = ""
+                    image_info = _find_stamp_image_info(page, r)
+                    image_bytes = (
+                        _extract_stamp_image_png(self._doc, image_info) if image_info is not None else b""
+                    )
+                    geometry: object = (QRectF(rect), image_bytes)
+                elif kind == "ink":
+                    content = content_raw
+                    geometry = [[QPointF(x, y) for x, y in stroke] for stroke in annot.vertices]
                 elif kind == "note":
+                    content = content_raw
                     geometry = QPointF(r.x0, r.y0)
                 else:
+                    content = content_raw
                     geometry = QRectF(rect)
-                entries.append(AnnotationEntry(page_index, annotation_id, kind, content, rect, geometry))
+                entries.append(
+                    AnnotationEntry(page_index, annotation_id, kind, content, rect, geometry, color)
+                )
         return entries
 
-    def iter_all_annotation_rects(self) -> list[tuple[int, QRectF, str | None, list | None]]:
+    def iter_all_annotation_rects(
+        self,
+    ) -> list[tuple[int, QRectF, str | None, list | None, tuple[float, float, float] | None]]:
         """오버레이 렌더 전용 — 페이지의 모든 주석을 (페이지 인덱스, rect, kind|None,
-        strokes|None)으로 돌려준다. kind가 None이면 이 앱이 만들지 않은 타입(예: 다른
-        뷰어에서 이미 있던 주석)이라는 뜻 — 그래도 안 그리면 "열었더니 주석이 사라짐"이
-        되므로 회색 등 일반 스타일로라도 그린다(list_annotations()와의 의도적 비대칭).
-        strokes는 kind=="ink"일 때만 값이 있다(list[list[tuple[float,float]]], 페이지-로컬
-        pt) — 잉크는 사각형 테두리로는 원래 손글씨 모양이 안 보이므로 실제 경로를 그대로
-        넘겨 뷰어가 곡선 그대로 그리게 한다."""
-        results: list[tuple[int, QRectF, str | None, list | None]] = []
+        strokes|None, color|None)으로 돌려준다. kind가 None이면 이 앱이 만들지 않은
+        타입(예: 다른 뷰어에서 이미 있던 주석)이라는 뜻 — 그래도 안 그리면 "열었더니
+        주석이 사라짐"이 되므로 회색 등 일반 스타일로라도 그린다(list_annotations()와의
+        의도적 비대칭). strokes는 kind=="ink"일 때만 값이 있다(list[list[tuple[float,
+        float]]], 페이지-로컬 pt). color는 COLOR_ADJUSTABLE_KINDS일 때 그 주석이 실제로
+        저장한 색(M5) — 오버레이가 고정 스타일이 아니라 이 색으로 그려야 "선택한 색과
+        화면이 다르게 보임" 불일치가 안 생긴다. 스탬프는 실제 그림이 이미 페이지 콘텐츠에
+        구워져 있어(픽스맵에 그대로 나옴) 여기서 제외한다 — 포함하면 숨김 처리된 식별용
+        사각형 주석이 kind=None 대체 스타일(회색 박스)로 그림 위에 덧그려진다."""
+        results: list[tuple[int, QRectF, str | None, list | None, tuple[float, float, float] | None]] = []
         for page_index in range(self.page_count):
             for annot in self._doc[page_index].annots():
+                if annot.info.get("content") == _STAMP_MARKER:
+                    continue
                 r = annot.rect
                 rect = QRectF(r.x0, r.y0, r.width, r.height)
                 kind = ANNOTATION_TYPE_TO_KIND.get(annot.type[1])
                 strokes = annot.vertices if kind == "ink" else None
-                results.append((page_index, rect, kind, strokes))
+                color: tuple[float, float, float] | None = None
+                if kind in COLOR_ADJUSTABLE_KINDS:
+                    stroke = annot.colors.get("stroke")
+                    if stroke:
+                        color = tuple(stroke)
+                results.append((page_index, rect, kind, strokes, color))
         return results
 
     # ---- 저장 (M4, PRD §9 완료 기준: "저장·재열람 일치") ----

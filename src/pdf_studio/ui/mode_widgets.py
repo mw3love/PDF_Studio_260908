@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import io
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QIcon, QPixmap, QUndoStack
+from PIL import Image
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QPixmap, QUndoStack
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFileDialog,
@@ -13,6 +15,8 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMenu,
+    QSlider,
+    QSpinBox,
     QSplitter,
     QToolButton,
     QVBoxLayout,
@@ -23,12 +27,27 @@ from ..commands import CommandRegistry
 from ..commands.annotation_commands import AddAnnotationCommand, DeleteAnnotationCommand
 from ..commands.page_commands import DeletePageCommand, InsertPagesCommand, MovePageCommand, RotatePageCommand
 from ..pdf import PdfOpenError, classify_insertable
-from ..pdf.document import ANNOTATION_KIND_LABELS, AnnotationEntry
+from ..pdf.document import ANNOTATION_KIND_LABELS, COLOR_ADJUSTABLE_KINDS, AnnotationEntry
+from ..pdf.stamp_pipeline import SignatureNotFoundError, compose_stamp, extract_signature_png, tint_png
+from ..stamp_library import StampAsset, StampLibrary
 from .page_list_widget import PageListWidget
 from .search_bar import SearchBar
 from .viewer_widget import PdfViewerWidget
 
 CORAL = "#da7756"  # 1차 추정치 — 실제 화면 확인 후 최종 확정 (PRD §3-1, design-system 로그 참조)
+
+# 공통 색 스트립(M5 CLAUDE.md 결정) — 밑줄·취소선·도형·잉크·스탬프(잉크 치환)가 공유한다.
+# None(기본)은 "그 kind의 원래 기본색을 쓴다"는 뜻 — 스탬프에선 "추출된 원색(보통 검정)
+# 그대로"와 같다. 값은 fitz 관례(0~1 RGB).
+COLOR_SWATCHES: list[tuple[str, tuple[float, float, float] | None]] = [
+    ("기본", None),
+    ("검정", (0.05, 0.05, 0.05)),
+    ("파랑", (0.15, 0.4, 0.95)),
+    ("빨강", (0.85, 0.2, 0.2)),
+    ("초록", (0.2, 0.55, 0.3)),
+]
+
+DEFAULT_STAMP_WIDTH_PT = 120.0  # 처음 스탬프를 찍을 때 쓰는 기본 너비 — 이후엔 직접 바꾼 값을 기억한다
 
 
 class ReadModeWidget(QWidget):
@@ -104,6 +123,7 @@ ANNOTATE_TOOLS: list[tuple[str | None, str, str]] = [
     ("shape", "도형", "annotate.tool.shape"),
     ("freetext", "텍스트 상자", "annotate.tool.freetext"),
     ("note", "메모", "annotate.tool.note"),
+    ("stamp", "스탬프", "annotate.tool.stamp"),
 ]
 
 
@@ -116,17 +136,30 @@ class AnnotateModeWidget(QWidget):
     "읽으면서 마크업"이 자연스럽기 때문(M1의 팬·줌·가상화 코드를 그대로 재사용하는
     이유이기도 하다). PdfDocument 인스턴스 공유는 M3(ComposeModeWidget)와 같은 원칙."""
 
+    action_failed = Signal(str)  # 스탬프를 안 고르고 찍으려 함 등 — MainWindow가 상태바로 보여줌
+
     def __init__(
         self,
         registry: CommandRegistry,
         undo_stack: QUndoStack,
         viewer: PdfViewerWidget,
         parent: QWidget | None = None,
+        stamp_library: StampLibrary | None = None,
     ):
         super().__init__(parent)
         self._registry = registry
         self._undo_stack = undo_stack
         self._viewer = viewer
+        self._stamp_library = stamp_library or StampLibrary()
+
+        # 스탬프 배치 설정 — PRD §4-4 "마지막 배치 크기 기억"(세션 내 한정, 앱 재시작까지
+        # 영구 보존할 필요는 없다고 판단). 색은 COLOR_SWATCHES와 같은 공통 상태(_current_color)를
+        # 그대로 쓴다(M5 CLAUDE.md 결정 — "같은 경로").
+        self._current_color: tuple[float, float, float] | None = None
+        self._selected_asset: StampAsset | None = None
+        self._stamp_width_pt = DEFAULT_STAMP_WIDTH_PT
+        self._stamp_rotation = 0
+        self._stamp_opacity = 1.0
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -144,6 +177,8 @@ class AnnotateModeWidget(QWidget):
         self._canvas_layout.setContentsMargins(0, 0, 0, 0)
         self._canvas_layout.setSpacing(0)
         self._canvas_layout.addWidget(self._build_toolbar())
+        self._canvas_layout.addWidget(self._build_color_strip())
+        self._canvas_layout.addWidget(self._build_stamp_options())
         splitter.addWidget(self.canvas_host)
 
         splitter.setStretchFactor(0, 0)
@@ -154,6 +189,8 @@ class AnnotateModeWidget(QWidget):
         viewer.document_opened.connect(lambda _c: self._refresh_list())
         viewer.document_changed.connect(lambda _c: self._refresh_list())
         viewer.annotation_gesture_completed.connect(self._on_gesture_completed)
+
+        self._refresh_stamp_menu()
 
     def _build_toolbar(self) -> QWidget:
         bar = QWidget(self)
@@ -177,6 +214,71 @@ class AnnotateModeWidget(QWidget):
         self._tool_buttons[None].setChecked(True)
         return bar
 
+    def _build_color_strip(self) -> QWidget:
+        """밑줄·취소선·도형·잉크·스탬프가 공유하는 색 선택줄(M5) — 해당 도구가 선택된
+        동안만 보인다(set_tool()이 토글). 새로 만들 다음 주석이 이 색을 쓴다 —
+        기존 주석의 색은 바꾸지 않는다(생성 시점에 개별로 저장, document.py 참조)."""
+        self._color_strip = QWidget(self)
+        bar_layout = QHBoxLayout(self._color_strip)
+        bar_layout.setContentsMargins(6, 0, 6, 6)
+        bar_layout.setSpacing(4)
+
+        self._color_group = QButtonGroup(self)
+        self._color_group.setExclusive(True)
+        for label, rgb in COLOR_SWATCHES:
+            button = QToolButton(self._color_strip)
+            button.setText(label)
+            button.setCheckable(True)
+            if rgb is not None:
+                qc = QColor.fromRgbF(*rgb)
+                button.setStyleSheet(f"QToolButton:checked {{ border: 2px solid {qc.name()}; }}")
+            button.clicked.connect(lambda _checked, c=rgb: self._set_current_color(c))
+            self._color_group.addButton(button)
+            bar_layout.addWidget(button)
+        bar_layout.addStretch(1)
+        self._color_group.buttons()[0].setChecked(True)
+        self._color_strip.hide()
+        return self._color_strip
+
+    def _build_stamp_options(self) -> QWidget:
+        """스탬프 도구 전용 — 보관함 팝오버(+ 등록) · 회전 · 투명도 · 너비. 스탬프 도구가
+        선택된 동안만 보인다(색은 위 공통 색 스트립과 같은 자리에서 같이 나온다)."""
+        self._stamp_options = QWidget(self)
+        bar_layout = QHBoxLayout(self._stamp_options)
+        bar_layout.setContentsMargins(6, 0, 6, 6)
+        bar_layout.setSpacing(6)
+
+        self._stamp_button = QToolButton(self._stamp_options)
+        self._stamp_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self._stamp_menu = QMenu(self._stamp_button)
+        self._stamp_button.setMenu(self._stamp_menu)
+        bar_layout.addWidget(self._stamp_button)
+
+        bar_layout.addWidget(QLabel("회전", self._stamp_options))
+        self._rotation_button = QToolButton(self._stamp_options)
+        self._rotation_button.setText("0°")
+        self._rotation_button.clicked.connect(self._cycle_stamp_rotation)
+        bar_layout.addWidget(self._rotation_button)
+
+        bar_layout.addWidget(QLabel("투명도", self._stamp_options))
+        self._opacity_slider = QSlider(Qt.Orientation.Horizontal, self._stamp_options)
+        self._opacity_slider.setRange(10, 100)
+        self._opacity_slider.setValue(100)
+        self._opacity_slider.setFixedWidth(80)
+        self._opacity_slider.valueChanged.connect(self._on_opacity_changed)
+        bar_layout.addWidget(self._opacity_slider)
+
+        bar_layout.addWidget(QLabel("너비(pt)", self._stamp_options))
+        self._width_spin = QSpinBox(self._stamp_options)
+        self._width_spin.setRange(20, 400)
+        self._width_spin.setValue(int(self._stamp_width_pt))
+        self._width_spin.valueChanged.connect(self._on_width_changed)
+        bar_layout.addWidget(self._width_spin)
+
+        bar_layout.addStretch(1)
+        self._stamp_options.hide()
+        return self._stamp_options
+
     # ---- 모드 전환(MainWindow가 호출) ----
 
     def attach_viewer(self) -> None:
@@ -191,6 +293,68 @@ class AnnotateModeWidget(QWidget):
         button = self._tool_buttons.get(tool)
         if button is not None:
             button.setChecked(True)
+        self._color_strip.setVisible(tool in COLOR_ADJUSTABLE_KINDS)
+        self._stamp_options.setVisible(tool == "stamp")
+
+    def _set_current_color(self, color: tuple[float, float, float] | None) -> None:
+        self._current_color = color
+
+    def _cycle_stamp_rotation(self) -> None:
+        self._stamp_rotation = (self._stamp_rotation + 90) % 360
+        self._rotation_button.setText(f"{self._stamp_rotation}°")
+
+    def _on_opacity_changed(self, value: int) -> None:
+        self._stamp_opacity = value / 100.0
+
+    def _on_width_changed(self, value: int) -> None:
+        self._stamp_width_pt = float(value)
+
+    # ---- 스탬프 보관함 (M5, PRD §4-4 F3) ----
+
+    def _refresh_stamp_menu(self) -> None:
+        self._stamp_menu.clear()
+        assets = self._stamp_library.list_assets()
+        if not assets:
+            empty = self._stamp_menu.addAction("등록된 스탬프 없음")
+            empty.setEnabled(False)
+        for asset in assets:
+            action = self._stamp_menu.addAction(asset.name)
+            action.triggered.connect(lambda _checked=False, a=asset: self._select_stamp_asset(a))
+        self._stamp_menu.addSeparator()
+        self._stamp_menu.addAction("+ 새 스탬프 등록…").triggered.connect(self._register_new_stamp)
+        self._update_stamp_button_label()
+
+    def _select_stamp_asset(self, asset: StampAsset) -> None:
+        self._selected_asset = asset
+        self._update_stamp_button_label()
+
+    def _update_stamp_button_label(self) -> None:
+        self._stamp_button.setText(self._selected_asset.name if self._selected_asset else "보관함 ▾")
+
+    def _register_new_stamp(self) -> None:
+        """사진 한 장을 받아 추출 파이프라인(Pillow+numpy, PRD §4-4)을 돌리고 보관함에
+        등록한다. 입력이 손으로 그린 사인이 아니라(예: 이미 투명한 깨끗한 직인 PNG) 이 처리를
+        거쳐도 결과는 동등하다 — 어차피 배치 시점에 색을 다시 입히므로(tint_png) 원본
+        잉크 색은 의미가 없어진다(검정이든 빨강이든 알파만 쓴다)."""
+        path, _filter = QFileDialog.getOpenFileName(
+            self, "스탬프로 등록할 사진/이미지", "", "이미지 (*.png *.jpg *.jpeg *.bmp *.tif *.tiff)"
+        )
+        if not path:
+            return
+        try:
+            png_bytes = extract_signature_png(Path(path).read_bytes())
+        except SignatureNotFoundError as exc:
+            self.action_failed.emit(str(exc))
+            return
+        except Exception as exc:  # Pillow가 못 여는 파일 등
+            self.action_failed.emit(f"이미지를 처리할 수 없음: {exc}")
+            return
+        name, ok = QInputDialog.getText(self, "스탬프 이름", "이름(목록에 표시됨):")
+        if not ok or not name:
+            return
+        asset = self._stamp_library.add(name, png_bytes)
+        self._refresh_stamp_menu()
+        self._select_stamp_asset(asset)
 
     # ---- 목록 패널 ----
 
@@ -252,14 +416,19 @@ class AnnotateModeWidget(QWidget):
             entry.geometry,
             entry.content,
             self._on_mutation,
+            entry.color,
         )
         self._undo_stack.push(command)
 
     def _on_gesture_completed(self, kind: str, page_index: int, geometry: object) -> None:
         """캔버스 드래그/클릭 제스처가 끝났을 때(PdfViewerWidget.annotation_gesture_completed).
-        freetext·메모는 내용을 먼저 물어본다 — 취소하면 아무것도 만들지 않는다."""
+        freetext·메모는 내용을 먼저 물어본다 — 취소하면 아무것도 만들지 않는다. 스탬프는
+        geometry가 클릭 위치(QPointF)뿐이라 여기서 배치 rect·최종 이미지를 완성한다."""
         document = self._viewer.document
         if document is None:
+            return
+        if kind == "stamp":
+            self._place_stamp(document, page_index, geometry)  # type: ignore[arg-type]
             return
         content = ""
         if kind == "freetext":
@@ -272,9 +441,42 @@ class AnnotateModeWidget(QWidget):
             if not ok:
                 return
             content = text
-        command = AddAnnotationCommand(document, page_index, kind, geometry, content, self._on_mutation)
+        color = self._current_color if kind in COLOR_ADJUSTABLE_KINDS else None
+        command = AddAnnotationCommand(
+            document, page_index, kind, geometry, content, self._on_mutation, color
+        )
         self._undo_stack.push(command)
         # PRD §4-7 미세규칙 — 새로 만든 주석 자동 선택.
+        self._select_in_list(page_index, command.annotation_id)
+
+    def _place_stamp(self, document, page_index: int, click_point: QPointF) -> None:
+        if self._selected_asset is None:
+            self.action_failed.emit("먼저 보관함에서 스탬프를 고를 것")
+            return
+        source_png = self._stamp_library.read_png(self._selected_asset)
+        rgb255 = (
+            tuple(round(channel * 255) for channel in self._current_color)
+            if self._current_color is not None
+            else None
+        )
+        tinted = tint_png(source_png, rgb255)
+        final_png = compose_stamp(tinted, opacity=self._stamp_opacity, rotation=self._stamp_rotation)
+
+        px_width, px_height = Image.open(io.BytesIO(final_png)).size
+        aspect = px_height / px_width if px_width else 1.0
+        width_pt = self._stamp_width_pt
+        height_pt = width_pt * aspect
+        rect = QRectF(
+            click_point.x() - width_pt / 2.0,
+            click_point.y() - height_pt / 2.0,
+            width_pt,
+            height_pt,
+        )
+
+        command = AddAnnotationCommand(
+            document, page_index, "stamp", (rect, final_png), "", self._on_mutation
+        )
+        self._undo_stack.push(command)
         self._select_in_list(page_index, command.annotation_id)
 
     def _on_mutation(self) -> None:
