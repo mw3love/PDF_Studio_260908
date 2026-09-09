@@ -422,8 +422,13 @@ class MainWindow(QMainWindow):
         path, _filter = QFileDialog.getOpenFileName(self, "PDF 열기", "", "PDF (*.pdf)")
         if not path:
             return
+        self.open_file_at_path(Path(path))
+
+    def open_file_at_path(self, path: Path) -> None:
+        """경로를 알고 있는 PDF를 직접 연다(파일 대화상자 없이) — M7: 우클릭 변환·병합
+        결과를 실행 시점에 바로 여는 데 쓰인다(`main.py`)."""
         self._switch_mode(0)
-        self.read_view.open_document(Path(path))
+        self.read_view.open_document(path)
 
     def _save_file(self) -> None:
         if self.read_view.viewer.save_document():

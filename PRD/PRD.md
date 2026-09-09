@@ -30,7 +30,7 @@ PDF-XChange Editor 환경설정 40화면을 전수 검토한 결과, 아래는 �
 | S4 | 페이지 사이에 다른 PDF·이미지를 끼워넣고 순서를 바꾼다 | 가끔 |
 | S5 | 스캔 방향이 틀어진 페이지를 회전해 교정한다 | 가끔 |
 | S6 | 결재 문서에 사인/직인 이미지를 얹는다 | 가끔 |
-| S7 | PDF ↔ HWP·이미지로 변환한다 | 가끔 |
+| S7 | 탐색기에서 HWP·이미지를 우클릭해 PDF로 변환·병합하면 PDF_Studio가 그 결과를 바로 열어 순서변경·OCR·주석으로 잇는다(단방향: HWP→PDF·이미지→PDF만, 역방향은 범위 밖 — M7 착수 시 확인, 2026-09-09) | 가끔 |
 | S8 | 스캔본을 OCR해 검색 가능하게 만든다 | 가끔 |
 
 ---
@@ -210,9 +210,11 @@ XChange 캡처에서 채택할 미세 규칙:
 - 선택한 텍스트를 마크업 주석 팝업에 자동 복사
 - 주석 목록 패널에서 전체 조망·점프
 
-### 4-8. F7 — 상호 변환
+### 4-8. F7 — 변환·병합
 
-PDF ↔ 이미지(JPG/PNG/BMP) · PDF ↔ HWP(한컴 COM). PDF_Maker의 검증된 로직을 이식(§7).
+**단방향만(2026-09-09 확정)** — HWP→PDF·이미지(JPG/PNG/BMP)→PDF. PDF→HWP·PDF→이미지 역방향은 PDF_Maker 원본에도 없고(실측 확인, `converter.py`) 이번 범위 밖. 여러 파일(HWP·이미지·PDF 혼합)을 한 PDF로 병합하는 것도 포함(PDF_Maker의 `merge_files` 이식).
+
+**진입점은 Windows 탐색기 우클릭 메뉴** — 앱 내부 메뉴가 아니다(사용자 확인: "pdf 프로그램에서 변환하는 경우는 잘 없고 보통은 윈도우 아이콘 우클릭 메뉴를 통해서 진행"). PDF_Maker가 이미 등록해 둔 우클릭 항목("이미지 → PDF 변환"·"HWP → PDF 변환"·"PDF로 병합")과 별개로 PDF_Studio 자체가 "PDF Studio로 변환"·"PDF Studio로 병합" 항목을 등록하고, 변환·병합 직후 그 결과를 PDF_Studio가 곧바로 열어 순서변경(M3)·OCR(M6)·주석(M4)으로 이어지게 한다 — 기존에는 변환된 PDF를 상용 뷰어(Xchange)로 열어야 해서 추가 편집이 끊겼던 것을 해소하는 게 핵심 가치. PDF_Maker는 별개 제품으로 계속 존재하되(레지스트리 키 이름이 겹치지 않아 공존 가능), 실사용은 PDF_Studio 쪽으로 자연히 이동할 것으로 예상(CLAUDE.md "기존 PDF_Maker와의 관계" 참조). PDF_Maker의 검증된 변환 로직을 이식(§7).
 
 ---
 
@@ -319,7 +321,7 @@ messages[0].content = [
 | M6a ✓ | OCR 텍스트(게이트웨이 비전) — `src/pdf_studio/pdf/ocr_pipeline.py`, `pdf/document.py`, `ui/viewer_widget.py` | 스캔본에서 문구 검색 → 해당 페이지로 점프(프록시검증: 스캔본 판정·OCR 세션캐시·구조편집 시 캐시무효화·뷰어 하이라이트없음 처리 오프스크린 확인 + 게이트웨이 실호출 1회로 렌더→호출→응답파싱 전 구간 실조건검증. 마우스로 검색바 입력·클릭은 M2 때부터 미확인 그대로) |
 | M6b ✓ | OCR bbox(Tesseract, 선택 설치) — `src/pdf_studio/pdf/ocr_pipeline.py`, `pdf/document.py` | 검색 결과 하이라이트 + 투명 텍스트 레이어(실조건검증: 실제 Tesseract 5.4.0 설치·OCR 호출·저장/재오픈까지 왕복 확인, CLAUDE.md 참조. 마우스 조작만 미확인) |
 | M6c ✓ | 하이브리드 정렬(LLM 텍스트 + Tesseract 좌표) — `src/pdf_studio/pdf/ocr_pipeline.py`, `pdf/document.py` | 검색 recall ~100% + 정확한 하이라이트(프록시검증: 스텁으로 3개 분기 확인 + 실제 게이트웨이·Tesseract 조합 1회 실조건검증. 마우스 조작만 미확인, CLAUDE.md 참조) |
-| M7 | 변환 이식 (HWP·이미지) | PDF_Maker와 동일 결과 |
+| M7 ✓ | 변환·병합(HWP·이미지, 단방향) — 우클릭 흡수, `src/pdf_studio/pdf/convert_pipeline.py`·`main.py`·`context_menu.py` | 우클릭 변환·병합 → PDF_Studio가 바로 열어 이어서 편집(실조건검증: 실제 한컴 COM 변환·레지스트리 등록 확인. 마우스 우클릭 제스처 자체만 미확인, CLAUDE.md 참조) |
 
 `[M1 설계 결정 — 확정 (2026-09-08)]`
 - **줌 방식**: 페이지는 고정 배율(72dpi 기준 2배)로 한 번만 래스터화하고, 줌은 `QGraphicsView.scale()` 뷰 변환으로 처리한다. 줌마다 재래스터화하지 않으므로 캐시가 "스크롤 성능"뿐 아니라 "줌 성능"까지 같이 해결한다.
