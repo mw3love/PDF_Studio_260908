@@ -291,6 +291,7 @@ messages[0].content = [
 - 정확도·bbox 실측치는 §4-5. 요약: **텍스트 92.2%, bbox는 하이라이트에 충분**(단 conf 필터 필수).
 - **필수 호출 옵션: `-l kor+eng --psm 6`, 입력 300dpi.** psm 기본값(3)을 쓰면 59%로 떨어진다.
 - ⚠ `TESSDATA_PREFIX`를 커스텀 폴더로 지정하려면 `configs`·`tessconfigs` 디렉터리도 함께 복사해야 한다. 없으면 `tsv`·`hocr` 출력이 `read_params_file: Can't open tsv`로 실패한다(실제로 겪음).
+- ⚠ **`kor.traineddata`를 기본 설치 위치(`Program Files\Tesseract-OCR\tessdata\`)에 받으려면 관리자 권한이 필요하다** — 일반 사용자 권한으로 그 폴더에 쓰기 시도 시 `PermissionError` 실측(2026-09-09, M6b 착수). `%APPDATA%\PDF Studio\tessdata\`(항상 쓰기 가능)도 같이 찾도록 구현해 우회함 — 사용자 안내 문구는 이 경로를 우선 제시할 것.
 
 `[배포 결정 — 실측 용량]`
 
@@ -316,7 +317,7 @@ messages[0].content = [
 | M4 ✓ | 주석 + Undo 스택 — `src/pdf_studio/pdf/document.py`, `commands/annotation_commands.py`, `ui/viewer_widget.py`, `ui/mode_widgets.py` | 하이라이트·메모 후 저장·재열람 일치(실제 파일 I/O로 왕복 검증) |
 | M5 ✓ | 스탬프 (사인 추출·배치) — `src/pdf_studio/pdf/stamp_pipeline.py`, `stamp_library.py`, `pdf/document.py`, `ui/mode_widgets.py` | 사인 사진 → 투명 PNG → 배치·저장(실제 파일 I/O로 왕복 검증) |
 | M6a ✓ | OCR 텍스트(게이트웨이 비전) — `src/pdf_studio/pdf/ocr_pipeline.py`, `pdf/document.py`, `ui/viewer_widget.py` | 스캔본에서 문구 검색 → 해당 페이지로 점프(프록시검증: 스캔본 판정·OCR 세션캐시·구조편집 시 캐시무효화·뷰어 하이라이트없음 처리 오프스크린 확인 + 게이트웨이 실호출 1회로 렌더→호출→응답파싱 전 구간 실조건검증. 마우스로 검색바 입력·클릭은 M2 때부터 미확인 그대로) |
-| M6b | OCR bbox(Tesseract, 선택 설치) | 검색 결과 하이라이트 + 투명 텍스트 레이어 |
+| M6b ✓ | OCR bbox(Tesseract, 선택 설치) — `src/pdf_studio/pdf/ocr_pipeline.py`, `pdf/document.py` | 검색 결과 하이라이트 + 투명 텍스트 레이어(실조건검증: 실제 Tesseract 5.4.0 설치·OCR 호출·저장/재오픈까지 왕복 확인, CLAUDE.md 참조. 마우스 조작만 미확인) |
 | M6c | 하이브리드 정렬(LLM 텍스트 + Tesseract 좌표) | 검색 recall ~100% + 정확한 하이라이트 |
 | M7 | 변환 이식 (HWP·이미지) | PDF_Maker와 동일 결과 |
 

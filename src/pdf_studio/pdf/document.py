@@ -189,6 +189,10 @@ class PdfDocument:
         # 문서를 다시 열면(=새 PdfDocument) 캐시도 자연히 비워지는 쪽이 더 안전하다고
         # 판단(M6a 착수 시 결정, CLAUDE.md 기록).
         self._ocr_text_cache: dict[int, str] = {}
+        # Tesseract 단어 bbox 세션 캐시(M6b) — 위와 같은 이유로 문서 생명주기 동안만
+        # 유지하고 구조 편집 시 함께 비운다. 로컬 실행(무료, ~0.8초/쪽)이라 과금 문제는
+        # 없지만, 검색을 반복할 때마다 재실행하면 매번 그 지연이 나므로 그래도 캐시한다.
+        self._ocr_word_cache: dict[int, list[ocr_pipeline.TesseractWord]] = {}
 
     @property
     def is_dirty(self) -> bool:
@@ -239,8 +243,14 @@ class PdfDocument:
 
     def search_document(self, query: str) -> list[tuple[int, QRectF | None]]:
         """문서 전체에서 검색 — (페이지 인덱스, bbox|None) 목록, 페이지 순 그대로.
-        bbox가 None이면 M6a 스캔본 OCR 매치(페이지 단위 점프만, 하이라이트 없음 — §4-5
-        "M6a: 하이라이트 없음"). 텍스트 PDF는 종전대로 search_for의 정확한 bbox를 준다.
+
+        텍스트 PDF(또는 M6b가 이미 투명 텍스트 레이어를 심어둔 스캔 페이지)는 search_for의
+        정확한 bbox를 그대로 쓴다. 아직 텍스트가 없는 스캔 페이지는:
+        - Tesseract 준비됨(M6b) → 단어 bbox로 직접 매칭(정확한 하이라이트, recall ~92% —
+          §4-5 "Tesseract는 좌표가 맞고 텍스트가 8% 틀림") + 이 페이지에 투명 텍스트
+          레이어를 심어 다음부터는 이 분기 자체를 안 타게 한다.
+        - Tesseract 미설치 → M6a로 폴백(게이트웨이 텍스트, 페이지 단위 매치, bbox=None,
+          하이라이트 없음).
 
         PRD §4-5 "검색 범위: 현재 문서 전체" — 다중 문서로의 확장은 범위 밖."""
         results: list[tuple[int, QRectF | None]] = []
@@ -252,7 +262,15 @@ class PdfDocument:
                 results.extend((index, rect) for rect in page_rects)
                 continue
             page = self._doc[index]
-            if ocr_pipeline.is_scanned_page(page) and query.lower() in self._scanned_page_text(index).lower():
+            if not ocr_pipeline.is_scanned_page(page):
+                continue
+            if ocr_pipeline.is_tesseract_ready():
+                words = self._scanned_page_words(index)
+                self._ensure_ocr_text_layer(index, words)
+                matches = self._match_ocr_words(words, query)
+                if matches:
+                    results.extend((index, rect) for rect in matches)
+            elif query.lower() in self._scanned_page_text(index).lower():
                 results.append((index, None))
         return results
 
@@ -270,15 +288,116 @@ class PdfDocument:
             self._ocr_text_cache[index] = text
         return self._ocr_text_cache[index]
 
+    def _scanned_page_words(self, index: int) -> list[ocr_pipeline.TesseractWord]:
+        """스캔본 페이지의 Tesseract 단어 목록(M6b) — 세션 캐시. 실패(바이너리 없어짐 등
+        드문 경우)하면 빈 목록으로 취급해 이 페이지는 매치 없음이 된다."""
+        if index not in self._ocr_word_cache:
+            try:
+                self._ocr_word_cache[index] = ocr_pipeline.run_tesseract_words(self._doc[index])
+            except ocr_pipeline.TesseractError:
+                self._ocr_word_cache[index] = []
+        return self._ocr_word_cache[index]
+
+    def _ensure_ocr_text_layer(self, index: int, words: list[ocr_pipeline.TesseractWord]) -> None:
+        """이 페이지에 투명 텍스트 레이어를 한 번만 심는다(M6b, PRD §4-5 "OCR은 비파괴 —
+        원본 이미지 유지, 투명 텍스트 레이어만 덧씌운다"). render_mode=3(칠도 획도 없음)이라
+        화면엔 아무 변화가 없음을 실측 확인(2x 렌더 픽셀 diff 0바이트) — 대신 이후
+        search_page()/get_text()가 이 페이지를 일반 텍스트 페이지처럼 찾아낸다.
+
+        conf가 CONF_THRESHOLD 미만인 단어는 심지 않는다 — bbox 위치 자체가 신뢰 안 되는
+        이상치라 텍스트 레이어에도 넣을 이유가 없다(§4-5 conf=0 사례).
+
+        폰트 크기는 bbox 높이가 아니라 **너비**에 맞춰 역산한다(self-review에서 실측
+        발견): 높이만으로 크기를 잡으면(예 height*0.8) "korea-s" 폰트의 실제 자간이
+        원본 스캔 글자와 달라 렌더된 너비가 원본과 크게 어긋난다 — 실측: 9글자
+        "Tesseract"가 원래 149.5pt였는데 높이 기준 크기로 심으면 문서를 저장·재오픈해
+        다시 검색했을 때(이때부터는 이 삽입된 글자의 실제 폭을 `search_for`가 그대로
+        보고한다) 95.0pt로 하이라이트 폭이 64%까지 쪼그라들었다. `fitz.get_text_length`로
+        이 폰트에서 이 문자열이 폰트크기 1당 몇 pt인지 구해 역산하면 저장·재오픈 후에도
+        가로 폭이 원본과 사실상 일치함을 확인(72.24~221.76pt, 원본과 소수점까지 일치).
+        대신 세로 높이는 완벽히 맞진 않는다(폰트의 줄 높이가 원래 이미지 속 글자 높이와
+        같으리란 보장이 없어서) — 단어를 가로로 놓치지 않는 게 세로로 몇 pt 여유 있는
+        것보다 검색 하이라이트 품질에 더 중요하다고 판단."""
+        page = self._doc[index]
+        if page.get_text().strip():
+            return  # 이미 텍스트 있음(원래 텍스트 PDF였거나 이전에 레이어를 심어둔 페이지)
+        inserted = False
+        for word in words:
+            if word.conf < ocr_pipeline.CONF_THRESHOLD:
+                continue
+            unit_width = fitz.get_text_length(word.text, fontname="korea-s", fontsize=1)
+            if unit_width > 0:
+                fontsize = word.rect.width() / unit_width
+            else:
+                fontsize = word.rect.height() * 0.8
+            fontsize = max(1.0, fontsize)
+            point = fitz.Point(word.rect.x(), word.rect.y() + word.rect.height())
+            try:
+                page.insert_text(
+                    point,
+                    word.text,
+                    fontsize=fontsize,
+                    fontname="korea-s",
+                    render_mode=3,
+                )
+                inserted = True
+            except Exception:
+                continue
+        if inserted:
+            self._dirty = True
+
+    def _match_ocr_words(
+        self, words: list[ocr_pipeline.TesseractWord], query: str
+    ) -> list[QRectF]:
+        """Tesseract 단어 목록에서 query(대소문자 무시)를 찾아 겹치는 단어들의 bbox를
+        합친 사각형 목록을 반환한다. 여러 단어에 걸친 검색어("PDF Studio")도 단어 사이를
+        공백 하나로 이어 붙인 문자열에서 찾으므로 매치된다. conf가 낮은 단어가 매치에
+        걸리면 그 매치는 통째로 제외한다(bbox를 못 믿으므로 하이라이트하지 않음)."""
+        if not query or not words:
+            return []
+        spans: list[tuple[int, int]] = []
+        pieces: list[str] = []
+        cursor = 0
+        for word in words:
+            start = cursor
+            pieces.append(word.text)
+            cursor += len(word.text)
+            spans.append((start, cursor))
+            pieces.append(" ")
+            cursor += 1
+        haystack = "".join(pieces).lower()
+        needle = query.lower()
+
+        results: list[QRectF] = []
+        search_from = 0
+        while True:
+            pos = haystack.find(needle, search_from)
+            if pos == -1:
+                break
+            end = pos + len(needle)
+            overlapping = [
+                i for i, (s, e) in enumerate(spans) if s < end and e > pos
+            ]
+            search_from = pos + 1
+            if not overlapping:
+                continue
+            if any(words[i].conf < ocr_pipeline.CONF_THRESHOLD for i in overlapping):
+                continue
+            rect = words[overlapping[0]].rect
+            for i in overlapping[1:]:
+                rect = rect.united(words[i].rect)
+            results.append(QRectF(rect))
+        return results
+
     # ---- 페이지 구성 편집 (M3, PRD §4-6 F5) ----
     #
     # 아래 메서드들은 모두 self._doc를 그 자리에서 변경한다. 구조가 바뀌면(페이지 수·순서가
     # 달라지면) 기존 캐시의 인덱스가 더 이상 같은 페이지를 가리키지 않으므로 항상 전체
     # 캐시를 비운다 — 이 연산들은 프레임마다 일어나지 않으므로 부분 무효화 최적화는 하지
     # 않는다. 디스크 반영은 save()/save_as()(M4)가 담당 — 여기서는 메모리만 바꾼다.
-    # _ocr_text_cache(M6a)도 같은 이유로 함께 비운다 — 안 비우면 삽입/삭제/순서변경 뒤
-    # 인덱스 N의 캐시된 텍스트가 이제 다른 페이지를 가리키게 된다(회전은 페이지 내용도
-    # 인덱스도 안 바꾸므로 비우지 않는다).
+    # _ocr_text_cache(M6a)·_ocr_word_cache(M6b)도 같은 이유로 함께 비운다 — 안 비우면
+    # 삽입/삭제/순서변경 뒤 인덱스 N의 캐시된 결과가 이제 다른 페이지를 가리키게 된다
+    # (회전은 페이지 내용도 인덱스도 안 바꾸므로 비우지 않는다).
 
     def insert_pdf(self, index: int, source_path: Path) -> int:
         """source_path의 모든 페이지를 index 앞에 삽입. 삽입된 페이지 수를 반환한다(undo용)."""
@@ -296,6 +415,7 @@ class PdfDocument:
         self._dirty = True
         self._cache.clear()
         self._ocr_text_cache.clear()
+        self._ocr_word_cache.clear()
         return count
 
     def insert_image(self, index: int, image_path: Path) -> None:
@@ -321,6 +441,7 @@ class PdfDocument:
         self._dirty = True
         self._cache.clear()
         self._ocr_text_cache.clear()
+        self._ocr_word_cache.clear()
 
     def delete_page(self, index: int) -> bytes:
         """index 페이지를 지우고, 되돌릴 수 있도록 그 페이지 하나짜리 PDF 바이트를 반환한다."""
@@ -332,6 +453,7 @@ class PdfDocument:
         self._dirty = True
         self._cache.clear()
         self._ocr_text_cache.clear()
+        self._ocr_word_cache.clear()
         return data
 
     def insert_page_bytes(self, index: int, data: bytes) -> None:
@@ -342,6 +464,7 @@ class PdfDocument:
         self._dirty = True
         self._cache.clear()
         self._ocr_text_cache.clear()
+        self._ocr_word_cache.clear()
 
     def move_page(self, from_index: int, to_index: int) -> None:
         """from_index 페이지를 to_index 위치로 옮긴다 — list.insert와 같은 규약
@@ -357,6 +480,7 @@ class PdfDocument:
         self._dirty = True
         self._cache.clear()
         self._ocr_text_cache.clear()
+        self._ocr_word_cache.clear()
 
     def rotate_page(self, index: int, delta: int) -> int:
         """index 페이지를 delta도(90 단위) 회전하고, 되돌리기용 이전 회전값을 반환한다."""

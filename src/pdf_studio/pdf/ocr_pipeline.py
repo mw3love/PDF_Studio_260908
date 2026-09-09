@@ -15,13 +15,20 @@ M6a는 게이트웨이 비전 LLM(gemini-3.5-flash)의 텍스트만 쓴다. 좌�
 from __future__ import annotations
 
 import base64
+import csv
 import json
 import os
+import shutil
+import subprocess
+import tempfile
 import urllib.error
 import urllib.request
+from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 import fitz
+from PySide6.QtCore import QRectF
 
 # §8-1 실측 그대로 — 게이트웨이 베이스·인증 방식·Cloudflare가 기본 Python UA를 막는다는
 # 사실까지 jbnu-gateway 스킬의 _gw.py와 동일.
@@ -125,3 +132,148 @@ def extract_text_via_gateway(data_uri: str, timeout: float = 120.0) -> str:
         return payload["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError) as exc:
         raise GatewayError(f"게이트웨이 응답 형식이 예상과 다름: {payload}") from exc
+
+
+# ---- Tesseract OCR bbox (M6b, PRD §4-5 F4·§8-2) ----
+#
+# §8-2 실측(2026-09-08, 재측정 금지 — CLAUDE.md 참조): 필수 옵션 `-l kor+eng --psm 6` +
+# 입력 300dpi(psm 기본값 3을 쓰면 92%→59%로 떨어짐). `fast` traineddata 채택(정확도차
+# 0.6%p, 속도 1.6배). 이 파일의 상수는 그 실측값을 그대로 옮긴 것 — 바꾸려면 재실측부터.
+_TESSERACT_LANG = "kor+eng"
+_TESSERACT_PSM = "6"
+_TESSERACT_DPI = 300.0
+
+# bbox 신뢰도 임계값 — §4-5 실측 표의 conf=0(Modbus, dx -233) 같은 위치 이상치만 걸러내는
+# 용도다. conf가 이보다 높아도 인식 텍스트 자체는 틀릴 수 있다(§4-5 "텍스트가 8% 틀림" —
+# 그건 이 임계값이 푸는 문제가 아니라 M6c 하이브리드 정렬의 몫). 추정값: 실제 스캔 PDF로
+# 재조정 필요(핸드오프 20260909-1013 "conf 임계값" 항목, 아직 미확정).
+CONF_THRESHOLD = 30.0
+
+# Tesseract는 render_mode=3(투명) 텍스트 삽입 시 base14 폰트로는 한글 인코딩이 안 되므로
+# CJK 내장 폰트 별칭이 필요하다 — 합성 스캔 페이지로 실측: "korea-s"가 한글·영문·숫자
+# 모두 정상 추출됨(render_mode=3이라 화면엔 어차피 안 보이므로 자간·모양은 무관, 필요한
+# 건 올바른 유니코드 인코딩뿐).
+_INVISIBLE_TEXT_FONT = "korea-s"
+
+_APPDATA_TESSDATA_DIR = Path(os.environ.get("APPDATA", "")) / "PDF Studio" / "tessdata"
+
+
+class TesseractError(Exception):
+    """Tesseract 실행 실패(미설치·언어팩 없음·subprocess 오류) — 호출자는 이 페이지를
+    "Tesseract bbox 없음"으로 처리하고 M6a 수준(게이트웨이 텍스트만)으로 폴백한다."""
+
+
+@dataclass(frozen=True)
+class TesseractWord:
+    text: str
+    conf: float
+    rect: QRectF  # 페이지 로컬 pt 좌표 (search_for()와 같은 좌표계)
+
+
+def find_tesseract_exe() -> Path | None:
+    """설치된 tesseract.exe를 찾는다 — PATH 우선, 그다음 winget 기본 설치 경로
+    (§8-2 실측: `C:\\Program Files\\Tesseract-OCR\\tesseract.exe`)."""
+    on_path = shutil.which("tesseract")
+    if on_path:
+        return Path(on_path)
+    default = Path(r"C:\Program Files\Tesseract-OCR\tesseract.exe")
+    if default.exists():
+        return default
+    return None
+
+
+def find_tessdata_dir(tesseract_exe: Path) -> Path | None:
+    """kor.traineddata가 있는 tessdata 디렉터리를 찾는다.
+
+    실측(2026-09-09): 일반 사용자 권한으로 `Program Files\\Tesseract-OCR\\tessdata`에
+    쓰기 시도 시 PermissionError(관리자 권한 필요) — §8-2가 안내하는 "kor.traineddata를
+    별도로 받으라"는 절차 자체가 비관리자 사용자에게는 그대로 안 먹힐 수 있다는 뜻이다.
+    그래서 기본 설치 위치 다음으로 앱 전용 쓰기 가능 위치(%APPDATA%\\PDF Studio\\tessdata,
+    stamp_library.py와 같은 패턴)도 폴백으로 확인한다 — 여기 두면 관리자 권한 없이도
+    한국어 OCR을 쓸 수 있다."""
+    default_dir = tesseract_exe.parent / "tessdata"
+    if (default_dir / "kor.traineddata").exists():
+        return default_dir
+    if (_APPDATA_TESSDATA_DIR / "kor.traineddata").exists():
+        return _APPDATA_TESSDATA_DIR
+    return None
+
+
+@lru_cache(maxsize=1)
+def is_tesseract_ready() -> bool:
+    """바이너리 + 한국어 언어팩이 모두 갖춰졌는가. 세션 동안 한 번만 계산한다 —
+    실행 도중 설치 상태가 바뀌는 경우는 다루지 않는다(문서를 다시 열면 새 프로세스이므로
+    무관)."""
+    exe = find_tesseract_exe()
+    if exe is None:
+        return False
+    return find_tessdata_dir(exe) is not None
+
+
+def run_tesseract_words(page: "fitz.Page", dpi: float = _TESSERACT_DPI) -> list[TesseractWord]:
+    """페이지를 OCR해 단어별 (텍스트, conf, bbox)를 반환한다. bbox는 pt 좌표로 변환됨
+    (§8-2 실측: TSV 출력의 word-level(레벨 5) 행만 쓰고, conf 필터는 호출자가 한다 —
+    이 함수는 있는 그대로의 인식 결과를 다 돌려준다).
+
+    Tesseract가 준비 안 됐거나 subprocess가 실패하면 TesseractError를 던진다 — 검색
+    자체가 이 때문에 죽으면 안 되므로 호출자(PdfDocument)가 삼킨다."""
+    exe = find_tesseract_exe()
+    if exe is None:
+        raise TesseractError("Tesseract 실행파일을 찾을 수 없음")
+    tessdata_dir = find_tessdata_dir(exe)
+    if tessdata_dir is None:
+        raise TesseractError("한국어 언어팩(kor.traineddata)을 찾을 수 없음")
+
+    zoom = dpi / 72.0
+    pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
+
+    with tempfile.TemporaryDirectory(prefix="pdf_studio_ocr_") as tmp_dir:
+        input_png = Path(tmp_dir) / "page.png"
+        output_base = Path(tmp_dir) / "page"
+        pix.save(str(input_png))
+        try:
+            subprocess.run(
+                [
+                    str(exe),
+                    str(input_png),
+                    str(output_base),
+                    "-l",
+                    _TESSERACT_LANG,
+                    "--psm",
+                    _TESSERACT_PSM,
+                    "--tessdata-dir",
+                    str(tessdata_dir),
+                    "tsv",
+                ],
+                capture_output=True,
+                timeout=60,
+                check=True,
+            )
+        except (subprocess.SubprocessError, OSError) as exc:
+            raise TesseractError(f"Tesseract 실행 실패: {exc}") from exc
+
+        tsv_path = output_base.with_suffix(".tsv")
+        try:
+            tsv_text = tsv_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise TesseractError(f"Tesseract TSV 출력을 읽을 수 없음: {exc}") from exc
+
+    scale = 72.0 / dpi
+    words: list[TesseractWord] = []
+    reader = csv.DictReader(tsv_text.splitlines(), delimiter="\t")
+    for row in reader:
+        if row.get("level") != "5":
+            continue
+        text = (row.get("text") or "").strip()
+        if not text:
+            continue
+        try:
+            conf = float(row["conf"])
+            left, top, width, height = (
+                float(row[key]) for key in ("left", "top", "width", "height")
+            )
+        except (KeyError, ValueError):
+            continue
+        rect = QRectF(left * scale, top * scale, width * scale, height * scale)
+        words.append(TesseractWord(text=text, conf=conf, rect=rect))
+    return words
