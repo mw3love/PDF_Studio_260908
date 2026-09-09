@@ -315,7 +315,7 @@ messages[0].content = [
 | M3 ✓ | 페이지 구성 모드 (삽입 드롭존·순서변경·회전) **+ 썸네일 패널**(M2에서 이동 — 아래 참조) — `src/pdf_studio/pdf/document.py`, `commands/page_commands.py`, `ui/page_list_widget.py`, `ui/mode_widgets.py` | 페이지 사이 PDF 삽입이 드래그로 됨(프록시검증: 실제 위젯 지오메트리로 드롭 위치 계산 확인, 마우스 드래그 제스처 자체는 미확인) |
 | M4 ✓ | 주석 + Undo 스택 — `src/pdf_studio/pdf/document.py`, `commands/annotation_commands.py`, `ui/viewer_widget.py`, `ui/mode_widgets.py` | 하이라이트·메모 후 저장·재열람 일치(실제 파일 I/O로 왕복 검증) |
 | M5 ✓ | 스탬프 (사인 추출·배치) — `src/pdf_studio/pdf/stamp_pipeline.py`, `stamp_library.py`, `pdf/document.py`, `ui/mode_widgets.py` | 사인 사진 → 투명 PNG → 배치·저장(실제 파일 I/O로 왕복 검증) |
-| M6a | OCR 텍스트(게이트웨이 비전) | 스캔본에서 문구 검색 → 해당 페이지로 점프 |
+| M6a ✓ | OCR 텍스트(게이트웨이 비전) — `src/pdf_studio/pdf/ocr_pipeline.py`, `pdf/document.py`, `ui/viewer_widget.py` | 스캔본에서 문구 검색 → 해당 페이지로 점프(프록시검증: 스캔본 판정·OCR 세션캐시·구조편집 시 캐시무효화·뷰어 하이라이트없음 처리 오프스크린 확인 + 게이트웨이 실호출 1회로 렌더→호출→응답파싱 전 구간 실조건검증. 마우스로 검색바 입력·클릭은 M2 때부터 미확인 그대로) |
 | M6b | OCR bbox(Tesseract, 선택 설치) | 검색 결과 하이라이트 + 투명 텍스트 레이어 |
 | M6c | 하이브리드 정렬(LLM 텍스트 + Tesseract 좌표) | 검색 recall ~100% + 정확한 하이라이트 |
 | M7 | 변환 이식 (HWP·이미지) | PDF_Maker와 동일 결과 |

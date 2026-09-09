@@ -9,6 +9,7 @@ import fitz
 from PySide6.QtCore import QPointF, QRectF, QSizeF
 from PySide6.QtGui import QImage, QPixmap
 
+from . import ocr_pipeline
 from .render_cache import LRUCache
 
 # 페이지는 이 배율(72dpi 기준 2배 = 144dpi)로 한 번만 래스터화하고, 줌은 QGraphicsItem
@@ -180,6 +181,14 @@ class PdfDocument:
             raise PdfOpenError(f"암호로 보호된 PDF는 아직 지원하지 않음: {self.path.name}")
         self._cache: LRUCache[int, QPixmap] = LRUCache(max_size=cache_size)
         self._dirty = False
+        # 스캔본 페이지의 OCR 텍스트 캐시(M6a) — 이 인스턴스 생명주기 동안만 유지한다.
+        # 문서 하나에서 검색을 여러 번 하면 같은 스캔본 페이지를 매번 게이트웨이에 다시
+        # 물어보게 되므로(페이지당 과금) 세션 캐시로 중복 호출을 없앤다. %APPDATA%에
+        # 영구 캐시하지 않는 이유: 구조 편집(M3 삽입/삭제/순서변경)으로 페이지 내용이
+        # 바뀔 수 있는데 영구 캐시는 그 변경을 못 따라가 낡은 결과를 돌려줄 위험이 있다 —
+        # 문서를 다시 열면(=새 PdfDocument) 캐시도 자연히 비워지는 쪽이 더 안전하다고
+        # 판단(M6a 착수 시 결정, CLAUDE.md 기록).
+        self._ocr_text_cache: dict[int, str] = {}
 
     @property
     def is_dirty(self) -> bool:
@@ -228,16 +237,38 @@ class PdfDocument:
         rects = self._doc[index].search_for(query)
         return [QRectF(r.x0, r.y0, r.width, r.height) for r in rects]
 
-    def search_document(self, query: str) -> list[tuple[int, QRectF]]:
-        """문서 전체에서 검색 — (페이지 인덱스, bbox) 목록, 페이지 순 그대로.
+    def search_document(self, query: str) -> list[tuple[int, QRectF | None]]:
+        """문서 전체에서 검색 — (페이지 인덱스, bbox|None) 목록, 페이지 순 그대로.
+        bbox가 None이면 M6a 스캔본 OCR 매치(페이지 단위 점프만, 하이라이트 없음 — §4-5
+        "M6a: 하이라이트 없음"). 텍스트 PDF는 종전대로 search_for의 정확한 bbox를 준다.
 
         PRD §4-5 "검색 범위: 현재 문서 전체" — 다중 문서로의 확장은 범위 밖."""
-        results: list[tuple[int, QRectF]] = []
+        results: list[tuple[int, QRectF | None]] = []
         if not query:
             return results
         for index in range(self.page_count):
-            results.extend((index, rect) for rect in self.search_page(index, query))
+            page_rects = self.search_page(index, query)
+            if page_rects:
+                results.extend((index, rect) for rect in page_rects)
+                continue
+            page = self._doc[index]
+            if ocr_pipeline.is_scanned_page(page) and query.lower() in self._scanned_page_text(index).lower():
+                results.append((index, None))
         return results
+
+    def _scanned_page_text(self, index: int) -> str:
+        """스캔본 페이지(§4-5, M6a)의 OCR 텍스트를 얻는다 — 실패(키 없음·네트워크 오류
+        등)하면 빈 문자열로 취급해 그 페이지는 그냥 매치 없음이 된다(검색 자체가
+        게이트웨이 장애로 죽으면 안 되므로). 결과는 self._ocr_text_cache에 세션 캐시."""
+        if index not in self._ocr_text_cache:
+            page = self._doc[index]
+            try:
+                data_uri = ocr_pipeline.render_page_data_uri(page)
+                text = ocr_pipeline.extract_text_via_gateway(data_uri)
+            except ocr_pipeline.GatewayError:
+                text = ""
+            self._ocr_text_cache[index] = text
+        return self._ocr_text_cache[index]
 
     # ---- 페이지 구성 편집 (M3, PRD §4-6 F5) ----
     #
@@ -245,6 +276,9 @@ class PdfDocument:
     # 달라지면) 기존 캐시의 인덱스가 더 이상 같은 페이지를 가리키지 않으므로 항상 전체
     # 캐시를 비운다 — 이 연산들은 프레임마다 일어나지 않으므로 부분 무효화 최적화는 하지
     # 않는다. 디스크 반영은 save()/save_as()(M4)가 담당 — 여기서는 메모리만 바꾼다.
+    # _ocr_text_cache(M6a)도 같은 이유로 함께 비운다 — 안 비우면 삽입/삭제/순서변경 뒤
+    # 인덱스 N의 캐시된 텍스트가 이제 다른 페이지를 가리키게 된다(회전은 페이지 내용도
+    # 인덱스도 안 바꾸므로 비우지 않는다).
 
     def insert_pdf(self, index: int, source_path: Path) -> int:
         """source_path의 모든 페이지를 index 앞에 삽입. 삽입된 페이지 수를 반환한다(undo용)."""
@@ -261,6 +295,7 @@ class PdfDocument:
             src.close()
         self._dirty = True
         self._cache.clear()
+        self._ocr_text_cache.clear()
         return count
 
     def insert_image(self, index: int, image_path: Path) -> None:
@@ -285,6 +320,7 @@ class PdfDocument:
         img_doc.close()
         self._dirty = True
         self._cache.clear()
+        self._ocr_text_cache.clear()
 
     def delete_page(self, index: int) -> bytes:
         """index 페이지를 지우고, 되돌릴 수 있도록 그 페이지 하나짜리 PDF 바이트를 반환한다."""
@@ -295,6 +331,7 @@ class PdfDocument:
         self._doc.delete_page(index)
         self._dirty = True
         self._cache.clear()
+        self._ocr_text_cache.clear()
         return data
 
     def insert_page_bytes(self, index: int, data: bytes) -> None:
@@ -304,6 +341,7 @@ class PdfDocument:
         src.close()
         self._dirty = True
         self._cache.clear()
+        self._ocr_text_cache.clear()
 
     def move_page(self, from_index: int, to_index: int) -> None:
         """from_index 페이지를 to_index 위치로 옮긴다 — list.insert와 같은 규약
@@ -318,6 +356,7 @@ class PdfDocument:
         self._doc.move_page(from_index, fitz_to)
         self._dirty = True
         self._cache.clear()
+        self._ocr_text_cache.clear()
 
     def rotate_page(self, index: int, delta: int) -> int:
         """index 페이지를 delta도(90 단위) 회전하고, 되돌리기용 이전 회전값을 반환한다."""

@@ -100,8 +100,8 @@ class PdfViewerWidget(QGraphicsView):
         self._zoom = 1.0
         self._current_page = 0
 
-        self._search_results: list[tuple[int, QRectF]] = []
-        self._highlight_items: list[QGraphicsRectItem] = []
+        self._search_results: list[tuple[int, QRectF | None]] = []
+        self._highlight_items: list[QGraphicsRectItem | None] = []
         self._current_match_index = -1
 
         self._annotation_items: list[QGraphicsRectItem | QGraphicsPathItem] = []
@@ -251,19 +251,26 @@ class PdfViewerWidget(QGraphicsView):
     def page_count(self) -> int:
         return self._document.page_count if self._document else 0
 
-    # ---- 검색 (PRD §4-5 F4, 텍스트 PDF만 — 검색 범위: 현재 문서 전체) ----
+    # ---- 검색 (PRD §4-5 F4 — 텍스트 PDF는 정확한 bbox, 스캔본은 M6a OCR 페이지 단위 매치) ----
 
     def search(self, query: str) -> int:
         """문서 전체에서 query를 찾아 하이라이트하고 첫 결과로 이동. 결과 수를 반환.
 
         하이라이트는 페이지 배경(_PageSlot.background)의 자식 아이템이라 해당 페이지가
         아직 래스터화(렌더)되지 않았어도 그릴 수 있다 — 실제 픽스맵은 첫 결과로 스크롤할
-        때 기존 가상화 경로(_update_visible_pages)를 그대로 타고 렌더된다."""
+        때 기존 가상화 경로(_update_visible_pages)를 그대로 타고 렌더된다.
+
+        M6a부터 결과의 bbox가 None일 수 있다(스캔본 OCR 매치 — §4-5 "M6a: 하이라이트
+        없음") — 그런 결과는 하이라이트 아이템을 만들지 않고 리스트에 None을 채워
+        인덱스를 맞춘다(_select_match가 그 자리를 건너뛴다)."""
         self.clear_search()
         if self._document is None or not query:
             return 0
         self._search_results = self._document.search_document(query)
         for page_index, rect in self._search_results:
+            if rect is None:
+                self._highlight_items.append(None)
+                continue
             item = QGraphicsRectItem(rect, self._slots[page_index].background)
             item.setBrush(QBrush(SEARCH_HIGHLIGHT_COLOR))
             item.setPen(QPen(Qt.PenStyle.NoPen))
@@ -279,7 +286,7 @@ class PdfViewerWidget(QGraphicsView):
         조기 반환할 때 이 신호가 안 나가 SearchBar 상태 라벨이 이전 검색 결과 수
         (예: "1/4")로 남아 있는 채 next/prev가 조용히 아무 것도 안 하는 상태가 됐었다."""
         for item in self._highlight_items:
-            if item.scene() is not None:
+            if item is not None and item.scene() is not None:
                 self._scene.removeItem(item)
         self._highlight_items = []
         self._search_results = []
@@ -297,12 +304,19 @@ class PdfViewerWidget(QGraphicsView):
     def _select_match(self, index: int) -> None:
         index = index % len(self._search_results)
         if 0 <= self._current_match_index < len(self._highlight_items):
-            self._highlight_items[self._current_match_index].setBrush(QBrush(SEARCH_HIGHLIGHT_COLOR))
+            previous_item = self._highlight_items[self._current_match_index]
+            if previous_item is not None:
+                previous_item.setBrush(QBrush(SEARCH_HIGHLIGHT_COLOR))
         self._current_match_index = index
-        self._highlight_items[index].setBrush(QBrush(SEARCH_CURRENT_COLOR))
+        item = self._highlight_items[index]
+        if item is not None:
+            item.setBrush(QBrush(SEARCH_CURRENT_COLOR))
 
         page_index, rect = self._search_results[index]
-        self.reveal_rect(page_index, rect)
+        if rect is not None:
+            self.reveal_rect(page_index, rect)
+        else:
+            self.go_to_page(page_index)  # M6a OCR 매치 — bbox가 없어 페이지 단위로만 이동
         self.search_changed.emit(index + 1, len(self._search_results))
 
     def reveal_rect(self, page_index: int, rect: QRectF) -> None:
