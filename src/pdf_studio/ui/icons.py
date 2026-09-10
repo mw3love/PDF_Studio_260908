@@ -30,7 +30,9 @@ _ICON_BODIES: dict[str, str] = {
     ),
     "highlight": (
         # 실제로 칠해지는 부분(마크)만 강조색 — 펜 본체는 ink 그대로(2026-09-10 요청).
-        '<rect x="3.5" y="19.5" width="7.5" height="2.3" rx="1.1" fill="{a}"/>'
+        # 실측 2차 피드백: 끝이 너무 둥글어(rx 1.1) 알약처럼 보였음 — 형광펜으로 그은
+        # 두꺼운 직선에 가깝게 폭을 넓히고 끝을 덜 둥글렸다.
+        '<rect x="3" y="19.2" width="9.5" height="2.8" rx="0.6" fill="{a}"/>'
         '<path d="M14.2 4.8l5 5L11 18l-6 1 1-6z" fill="{c}" fill-opacity="0.18"/>'
         '<path d="M14.2 4.8l5 5L11 18l-6 1 1-6z" fill="none" stroke="{c}" '
         'stroke-width="1.5" stroke-linejoin="round"/>'
@@ -53,16 +55,19 @@ _ICON_BODIES: dict[str, str] = {
         '<rect x="3.5" y="19" width="15" height="2" rx="1" fill="{c}"/>'
     ),
     "strikeout": (
-        '<text x="3.5" y="17.5" font-family="\'Noto Sans KR\',sans-serif" font-size="15" '
+        # 실측 2차 피드백: 취소선 글자가 밑줄판보다 작게 느껴지고 아래쪽 여백이 커
+        # 보였음 — 글자를 키우고(15→17) 기준선을 살짝 내려 세로 공간을 더 채운다.
+        '<text x="3.2" y="19" font-family="\'Noto Sans KR\',sans-serif" font-size="17" '
         'font-weight="500" fill="{c}">가</text>'
-        '<rect x="3" y="11.1" width="16" height="2" rx="1" fill="{c}"/>'
+        '<rect x="2.8" y="12.1" width="17" height="2.2" rx="1.1" fill="{c}"/>'
     ),
     "ink": (
         # 펜 끝에서 흘러나온 곡선 자취를 더해 "자유로운 필기"라는 느낌을 준다
         # (2026-09-10 요청). 실측: 굵기 1.3·불투명도 0.45로는 20px에서 거의 안 보여서
         # (스크린샷으로 확인) 굵기·불투명도를 키우고 궤적을 펜촉 쪽까지 더 끌어왔다.
-        '<path d="M2 19.5c1.6-3.4 2.6 3 4.3-0.3s2.6-4.6 3.6-2.3" fill="none" stroke="{c}" '
-        'stroke-width="1.6" stroke-linecap="round" stroke-opacity="0.6"/>'
+        # 2차 피드백: 여전히 짧아 보여 시작점을 더 왼쪽·아래로 빼 길이를 늘렸다.
+        '<path d="M0.5 20.5c1.8-3.9 2.9 3.3 4.6-0.3s2.7-4.8 3.8-2.4" fill="none" stroke="{c}" '
+        'stroke-width="1.9" stroke-linecap="round" stroke-opacity="0.75"/>'
         '<path d="M5 19l1-4L16 5l3 3L9 18l-4 1z" fill="{c}" fill-opacity="0.18"/>'
         '<path d="M5 19l1-4L16 5l3 3L9 18l-4 1z" fill="none" stroke="{c}" '
         'stroke-width="1.5" stroke-linejoin="round"/>'
@@ -87,15 +92,18 @@ _ICON_BODIES: dict[str, str] = {
         # 후보 b(실제 도장 옆모습) 확정 후 사용자 제공 참고 이미지로 재조정(2026-09-10)
         # — 손잡이 링 + 곡선 목(고블릿 실루엣) + 결무늬 있는 받침대 + 바닥의 "찍힌 자국"
         # 두 줄. 찍힌 자국만 코랄(강조색) — 하이라이트·자유영역과 같은 "코랄 포인트" 패턴.
-        '<circle cx="12" cy="4" r="1.5" fill="none" stroke="{c}" stroke-width="1.4"/>'
-        '<path d="M10 5.3c-0.9 1.8-0.9 3.6 0.3 5.2h3.4c1.2-1.6 1.2-3.4 0.3-5.2" '
+        # 2차 피드백: 아래쪽 여백이 커 보임 — 받침대를 키우고 찍힌 자국을 바닥 쪽으로
+        # 내려 전체 구성이 24px 세로를 더 고르게 채우게 했다.
+        '<circle cx="12" cy="3.6" r="1.6" fill="none" stroke="{c}" stroke-width="1.4"/>'
+        '<path d="M9.8 5.1c-1 1.9-1 3.9 0.3 5.7h3.8c1.3-1.8 1.3-3.8 0.3-5.7" '
         'fill="{c}" fill-opacity="0.18"/>'
-        '<path d="M10 5.3c-0.9 1.8-0.9 3.6 0.3 5.2h3.4c1.2-1.6 1.2-3.4 0.3-5.2" '
+        '<path d="M9.8 5.1c-1 1.9-1 3.9 0.3 5.7h3.8c1.3-1.8 1.3-3.8 0.3-5.7" '
         'fill="none" stroke="{c}" stroke-width="1.4" stroke-linejoin="round"/>'
-        '<rect x="5.5" y="10.5" width="13" height="5" rx="2.2" fill="{c}" fill-opacity="0.18"/>'
-        '<rect x="5.5" y="10.5" width="13" height="5" rx="2.2" fill="none" stroke="{c}" stroke-width="1.5"/>'
-        '<path d="M7 12.3h8M7 14h6" stroke="{c}" stroke-width="1" stroke-opacity="0.5" stroke-linecap="round"/>'
-        '<path d="M4 18.3h7M13.5 18.3h6.5" stroke="{a}" stroke-width="1.6" stroke-linecap="round"/>'
+        '<rect x="5" y="10.8" width="14" height="5.6" rx="2.4" fill="{c}" fill-opacity="0.18"/>'
+        '<rect x="5" y="10.8" width="14" height="5.6" rx="2.4" fill="none" stroke="{c}" stroke-width="1.5"/>'
+        '<path d="M6.6 12.9h8.6M6.6 14.9h6.4" stroke="{c}" stroke-width="1" stroke-opacity="0.5" '
+        'stroke-linecap="round"/>'
+        '<path d="M3.5 20h7.3M13.2 20h7.3" stroke="{a}" stroke-width="1.8" stroke-linecap="round"/>'
     ),
     "notes_list": (
         # I1(라인) 스타일로 통일(2026-09-10 요청) — 배경 채움 없이 순수 선+점만.
