@@ -32,7 +32,9 @@ _ICON_BODIES: dict[str, str] = {
         # 실제로 칠해지는 부분(마크)만 강조색 — 펜 본체는 ink 그대로(2026-09-10 요청).
         # 실측 2차 피드백: 끝이 너무 둥글어(rx 1.1) 알약처럼 보였음 — 형광펜으로 그은
         # 두꺼운 직선에 가깝게 폭을 넓히고 끝을 덜 둥글렸다.
-        '<rect x="3" y="19.2" width="9.5" height="2.8" rx="0.6" fill="{a}"/>'
+        # 3차 피드백: 마커 도구 자체 길이만큼 안 길어 보임 — 폭을 마커의 가로 폭에
+        # 맞춰 더 늘렸다(9.5→17).
+        '<rect x="2" y="19.3" width="17" height="2.8" rx="0.6" fill="{a}"/>'
         '<path d="M14.2 4.8l5 5L11 18l-6 1 1-6z" fill="{c}" fill-opacity="0.18"/>'
         '<path d="M14.2 4.8l5 5L11 18l-6 1 1-6z" fill="none" stroke="{c}" '
         'stroke-width="1.5" stroke-linejoin="round"/>'
@@ -51,14 +53,14 @@ _ICON_BODIES: dict[str, str] = {
     "underline": (
         # 실제 글자(가)에 밑줄을 그어 보여준다(2026-09-10 요청, 참고 이미지 반영).
         '<text x="3.5" y="17.5" font-family="\'Noto Sans KR\',sans-serif" font-size="15" '
-        'font-weight="500" fill="{c}">가</text>'
+        'font-weight="700" fill="{c}">가</text>'
         '<rect x="3.5" y="19" width="15" height="2" rx="1" fill="{c}"/>'
     ),
     "strikeout": (
         # 실측 2차 피드백: 취소선 글자가 밑줄판보다 작게 느껴지고 아래쪽 여백이 커
         # 보였음 — 글자를 키우고(15→17) 기준선을 살짝 내려 세로 공간을 더 채운다.
         '<text x="3.2" y="19" font-family="\'Noto Sans KR\',sans-serif" font-size="17" '
-        'font-weight="500" fill="{c}">가</text>'
+        'font-weight="700" fill="{c}">가</text>'
         '<rect x="2.8" y="12.1" width="17" height="2.2" rx="1.1" fill="{c}"/>'
     ),
     "ink": (
@@ -66,8 +68,10 @@ _ICON_BODIES: dict[str, str] = {
         # (2026-09-10 요청). 실측: 굵기 1.3·불투명도 0.45로는 20px에서 거의 안 보여서
         # (스크린샷으로 확인) 굵기·불투명도를 키우고 궤적을 펜촉 쪽까지 더 끌어왔다.
         # 2차 피드백: 여전히 짧아 보여 시작점을 더 왼쪽·아래로 빼 길이를 늘렸다.
-        '<path d="M0.5 20.5c1.8-3.9 2.9 3.3 4.6-0.3s2.7-4.8 3.8-2.4" fill="none" stroke="{c}" '
-        'stroke-width="1.9" stroke-linecap="round" stroke-opacity="0.75"/>'
+        # 3차 피드백: 펜(마커 몸통) 길이만큼 길어야 한다는 요청 — 파동을 하나 더 추가해
+        # 펜의 가로 폭(x=5~19)에 맞먹는 길이로 늘렸다.
+        '<path d="M0.3 21.5c1.8-4 2.8 3.6 4.4-0.4s2.6-4.6 4.2-1.2s2.6 4.2 3.8 0.8" fill="none" '
+        'stroke="{c}" stroke-width="1.9" stroke-linecap="round" stroke-opacity="0.75"/>'
         '<path d="M5 19l1-4L16 5l3 3L9 18l-4 1z" fill="{c}" fill-opacity="0.18"/>'
         '<path d="M5 19l1-4L16 5l3 3L9 18l-4 1z" fill="none" stroke="{c}" '
         'stroke-width="1.5" stroke-linejoin="round"/>'

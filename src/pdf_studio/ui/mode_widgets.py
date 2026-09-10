@@ -54,6 +54,7 @@ class ReadModeWidget(QWidget):
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
+        self.setAcceptDrops(True)  # 탐색기에서 PDF를 끌어다 놓으면 열림(2026-09-10 요청)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
 
@@ -105,6 +106,24 @@ class ReadModeWidget(QWidget):
 
     def _on_search_requested(self, query: str) -> None:
         self.viewer.search(query)
+
+    # ---- 탐색기 파일 드래그 (2026-09-10 요청, page_list_widget.py와 같은 표준 D&D API) ----
+
+    def dragEnterEvent(self, event) -> None:  # noqa: N802 — Qt 오버라이드 이름 규약
+        urls = event.mimeData().urls() if event.mimeData().hasUrls() else []
+        if any(Path(url.toLocalFile()).suffix.lower() == ".pdf" for url in urls):
+            event.acceptProposedAction()
+
+    def dragMoveEvent(self, event) -> None:  # noqa: N802 — Qt 오버라이드 이름 규약
+        event.acceptProposedAction()
+
+    def dropEvent(self, event) -> None:  # noqa: N802 — Qt 오버라이드 이름 규약
+        for url in event.mimeData().urls():
+            path = Path(url.toLocalFile())
+            if path.suffix.lower() == ".pdf":
+                self.open_document(path)
+                event.acceptProposedAction()
+                return
 
 
 ANNOTATE_TOOLS: list[tuple[str | None, str, str]] = [
@@ -238,8 +257,11 @@ class AnnotateModeWidget(QWidget):
         for tool_id, label, command_id in ANNOTATE_TOOLS:
             button = QToolButton(bar)
             button.setText(label)
-            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
-            button.setIconSize(QSize(20, 20))
+            # 실측 피드백(2026-09-10) — 캡션 텍스트가 있으니 아이콘이 작게 느껴짐.
+            # 캡션을 없애고(아이콘 전용) 그만큼 아이콘을 확 키운다 — 이름은 툴팁으로.
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+            button.setToolTip(label)
+            button.setIconSize(QSize(28, 28))
             button.setIcon(_tool_icon(tool_id, theme))
             button.setCheckable(True)
             # 위젯이 동작을 직접 박지 않고 레지스트리만 거친다 — mode rail과 같은 원칙.

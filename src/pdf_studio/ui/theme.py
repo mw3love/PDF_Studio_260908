@@ -101,20 +101,26 @@ def build_stylesheet(theme: Theme) -> str:
     QMenu::item:selected {{ background: {theme.accent}; color: {theme.accent_ink}; }}
     QMenu::item:disabled {{ color: {theme.ink_muted}; }}
     QToolBar {{ background: {theme.bg}; border: none; border-bottom: 1px solid {theme.border}; spacing: 2px; }}
-    QToolBar QToolButton {{ color: {theme.ink}; background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 4px 8px; }}
+    QToolBar QToolButton {{ color: {theme.ink}; background: transparent; border: 1px solid {theme.border}; border-radius: 6px; padding: 4px 8px; }}
     QToolBar QToolButton:hover {{ background: {theme.panel}; }}
     QToolBar QToolButton:checked {{ background: {theme.accent}; color: {theme.accent_ink}; border-color: {theme.accent}; }}
     QToolBar QLabel {{ color: {theme.ink}; }}
     QLabel#emptyStateLabel {{ color: {theme.ink_muted}; font-size: 14px; }}
     QStatusBar {{ background: {theme.panel}; color: {theme.ink_muted}; border-top: 1px solid {theme.border}; }}
-    QStatusBar QToolButton {{ color: {theme.ink_muted}; padding: 2px 8px; border-radius: 4px; }}
-    QStatusBar QToolButton:hover {{ background: {theme.bg}; color: {theme.ink}; }}
+    QToolButton#themeButton {{ color: {theme.ink}; padding: 4px 8px; border-radius: 6px; }}
+    QToolButton#themeButton:hover {{ background: {theme.panel}; }}
     #modeRail {{ background: {theme.panel}; border-right: 1px solid {theme.border}; }}
     QStackedWidget#sidePanel {{ background: {theme.panel}; border-right: 1px solid {theme.border}; }}
     QStackedWidget#sidePanel QListWidget {{ background: {theme.panel}; color: {theme.ink}; border: none; }}
     QStackedWidget#sidePanel QListWidget::item:selected {{ background: {theme.accent}; color: {theme.accent_ink}; }}
     QSplitter::handle {{ background: {theme.border}; }}
     QLabel#panelHeader {{ color: {theme.ink_muted}; }}
+    QLineEdit#globalSearchInput {{
+        background: {theme.panel}; color: {theme.ink}; border: 1px solid {theme.border};
+        border-radius: 6px; padding: 4px 10px;
+    }}
+    QLineEdit#globalSearchInput:hover {{ border-color: {theme.accent}; }}
+    QLineEdit#globalSearchInput::placeholder {{ color: {theme.ink_muted}; }}
     """
 
 

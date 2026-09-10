@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QButtonGroup,
     QFileDialog,
     QHBoxLayout,
+    QLineEdit,
     QMainWindow,
     QSplitter,
     QStackedWidget,
@@ -31,6 +32,30 @@ AUTOSAVE_INTERVAL_MS = 5 * 60 * 1000  # PRD §5 N3 — 기본 5분 간격
 DEFAULT_KEYBINDINGS_PATH = (
     Path(__file__).resolve().parent.parent / "resources" / "default_keybindings.json"
 )
+
+
+class _GlobalSearchEntry(QLineEdit):
+    """우상단 "상시 입력창"(2026-09-10 요청) — 예전엔 클릭하면 팔레트가 뜨는 버튼이었는데,
+    메뉴바 코너 위젯이라 theme.py의 QToolBar 대상 QSS를 안 타 다크 테마에서 대비가
+    떨어졌다(버튼 글자색이 기본 팔레트 색 그대로 남는 문제). QLineEdit으로 바꾸고
+    `#globalSearchInput`으로 직접 스타일을 입혀 세 테마 모두에서 대비를 보장한다.
+
+    실측 버그(2026-09-10) — 처음엔 focusInEvent에서 모달을 열게 했더니 `MainWindow()`
+    생성만으로(자동 초기 포커스가 이 위젯에 떨어지며) 팔레트가 즉시 열려 앱이 그 자리에서
+    멈췄다(자동화 스모크 테스트가 멎어서 발견 — 실사용에서도 창 활성화 등으로 같은 일이
+    벌어질 위험이 있었다). **진짜 마우스 클릭에만 반응**하도록 `mousePressEvent`로 바꿔
+    포커스 자동 이동으로는 절대 안 열리게 했다."""
+
+    def __init__(self, on_activate, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._on_activate = on_activate
+        self.setObjectName("globalSearchInput")  # 색은 theme.build_stylesheet가 입힌다
+        self.setPlaceholderText("명령·파일 검색 (Ctrl+K)")
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802 — Qt 오버라이드 이름 규약
+        self._on_activate()
+        self.clear()
+        self.clearFocus()
 
 
 class _IncrementDemoCounter(QUndoCommand):
@@ -412,13 +437,6 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
         self.setStatusBar(QStatusBar(self))
 
-        # 상태바 순환 버튼(라운드6 확정 — 메뉴 하위가 아니라 항상 보이는 자리에 둔다).
-        # 클릭할 때마다 THEME_ORDER를 한 칸씩 순환한다.
-        self._theme_button = QToolButton(self)
-        self._theme_button.setAutoRaise(True)
-        self._theme_button.clicked.connect(self._cycle_theme)
-        self.statusBar().addPermanentWidget(self._theme_button)
-
     def _make_action(
         self, command_id: str, *, icon_text: str | None = None, icon_name: str | None = None
     ) -> QAction:
@@ -478,12 +496,26 @@ class MainWindow(QMainWindow):
         help_menu = menubar.addMenu("도움말(&H)")
         help_menu.setEnabled(False)  # 자리표시자
 
-        # 우상단 명령 검색(S3 아이디어, "우상단에 작게"로 위치 조정 — 라운드4)
-        search_button = QToolButton(menubar)
-        search_button.setText("🔎 명령·파일 검색  Ctrl+K")
-        search_button.setAutoRaise(True)
-        search_button.clicked.connect(self._open_palette)
-        menubar.setCornerWidget(search_button, Qt.Corner.TopRightCorner)
+        # 우상단 명령 검색(S3 아이디어, "우상단에 작게"로 위치 조정 — 라운드4) + 테마
+        # 순환 버튼(라운드6에선 상태바 우측에 있었으나 2026-09-10 요청으로 이 옆으로
+        # 이동 — 검색창과 함께 "우상단 도구 묶음"으로 통일). 코너 위젯은 한 개만
+        # 꽂을 수 있어 컨테이너 하나에 둘을 담는다.
+        corner = QWidget(menubar)
+        corner_layout = QHBoxLayout(corner)
+        corner_layout.setContentsMargins(4, 0, 8, 0)
+        corner_layout.setSpacing(6)
+
+        self._search_entry = _GlobalSearchEntry(self._open_palette, corner)
+        self._search_entry.setFixedWidth(200)
+        corner_layout.addWidget(self._search_entry)
+
+        self._theme_button = QToolButton(corner)
+        self._theme_button.setObjectName("themeButton")  # 색은 theme.build_stylesheet가 입힌다
+        self._theme_button.setAutoRaise(True)
+        self._theme_button.clicked.connect(self._cycle_theme)
+        corner_layout.addWidget(self._theme_button)
+
+        menubar.setCornerWidget(corner, Qt.Corner.TopRightCorner)
 
     def _build_toolbar(self) -> None:
         """파일·보기 액션 + 주석 도구(annotate_view가 만들어 둔 tool_bar/color_strip/
@@ -492,9 +524,13 @@ class MainWindow(QMainWindow):
         "뒤"에 호출돼야 한다(_build_ui 참조)."""
         toolbar = self.addToolBar("메인 툴바")
         toolbar.setMovable(False)
-        # 아이콘 스타일 = 듀오톤(라운드7, design-system/projects/pdf-studio.md 참조) — 아이콘
-        # 위 캡션 텍스트 레이아웃은 annotate_view.tool_bar의 버튼들과 통일한다.
-        toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        # 아이콘 스타일 = 듀오톤(라운드7, design-system/projects/pdf-studio.md 참조).
+        # 실측 피드백(2026-09-10) — 캡션 텍스트가 있으니 아이콘이 작아 보임 —
+        # 캡션을 없애고(아이콘 전용) 그만큼 키운다. 이름은 툴팁으로(_make_action 참조,
+        # icon_text가 있으면 command.title을 툴팁으로 세팅해 둠). annotate_view.tool_bar와
+        # 통일된 크기(28px)를 쓴다.
+        toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        toolbar.setIconSize(QSize(28, 28))
         open_action = self._make_action("file.open", icon_text="열기", icon_name="file_open")
         save_action = self._make_action("file.save", icon_text="저장", icon_name="file_save")
         zoom_in_action = self._make_action("view.zoom.in", icon_text="확대", icon_name="zoom_in")
