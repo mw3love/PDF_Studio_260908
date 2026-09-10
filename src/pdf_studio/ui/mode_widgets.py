@@ -135,6 +135,16 @@ def _icon_key(tool_id: str | None) -> str:
     return tool_id if tool_id is not None else "select"
 
 
+def _tool_icon(tool_id: str | None, theme: Theme) -> QIcon:
+    return icon_assets.get_icon(
+        _icon_key(tool_id),
+        ink_off=theme.ink,
+        ink_on=theme.accent_ink,
+        accent=theme.accent,
+        panel=theme.panel,
+    )
+
+
 class AnnotateModeWidget(QWidget):
     """주석 관련 위젯 모음 — 도구 상태·주석 생성 로직을 소유(§4-7 F6, M4).
 
@@ -230,7 +240,7 @@ class AnnotateModeWidget(QWidget):
             button.setText(label)
             button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
             button.setIconSize(QSize(20, 20))
-            button.setIcon(icon_assets.get_icon(_icon_key(tool_id), theme.ink, theme.accent_ink))
+            button.setIcon(_tool_icon(tool_id, theme))
             button.setCheckable(True)
             # 위젯이 동작을 직접 박지 않고 레지스트리만 거친다 — mode rail과 같은 원칙.
             button.clicked.connect(lambda _checked, cid=command_id: self._registry.execute(cid))
@@ -245,7 +255,7 @@ class AnnotateModeWidget(QWidget):
         QIcon은 QSS의 color 변경을 따라가지 않는 정적 픽스맵이라(icons.py 모듈 docstring
         참조) 테마 전환마다 이 메서드를 호출해 다시 만들어야 한다."""
         for tool_id, button in self._tool_buttons.items():
-            button.setIcon(icon_assets.get_icon(_icon_key(tool_id), theme.ink, theme.accent_ink))
+            button.setIcon(_tool_icon(tool_id, theme))
 
     def _build_color_strip(self) -> QWidget:
         """밑줄·취소선·도형·잉크·스탬프가 공유하는 색 선택줄(M5) — 해당 도구가 선택된

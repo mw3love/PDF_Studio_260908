@@ -432,7 +432,15 @@ class MainWindow(QMainWindow):
             action.setToolTip(command.title)
         if icon_name is not None:
             theme = get_active_theme()
-            action.setIcon(icon_assets.get_icon(icon_name, theme.ink, theme.accent_ink))
+            action.setIcon(
+                icon_assets.get_icon(
+                    icon_name,
+                    ink_off=theme.ink,
+                    ink_on=theme.accent_ink,
+                    accent=theme.accent,
+                    panel=theme.panel,
+                )
+            )
         action.triggered.connect(lambda _checked=False, cid=command_id: self.registry.execute(cid))
         return action
 
@@ -546,9 +554,18 @@ class MainWindow(QMainWindow):
             button.setText(label)
             button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
             button.setIconSize(QSize(20, 20))
+            # 실측 버그: 라벨 글자 수가 다르면(주석목록=4자, 구성=2자) 아이콘+캡션
+            # 스타일에서 버튼이 각자 콘텐츠 폭으로만 sizeHint를 잡아, 레일 안에서
+            # "구성" 버튼만 한쪽(왼쪽)으로 쏠려 보였다(사용자 스크린샷으로 발견) —
+            # 레일 폭(62)에 맞춰 최소 폭을 강제해 두 버튼이 항상 같은 폭을 채우게 한다.
+            button.setMinimumWidth(62)
             # rail_button_style의 :checked는 배경만 옅게 물들 뿐 글자색은 그대로 ink라
             # (메인 툴바의 꽉 찬 강조색 배경과 다름) 아이콘도 on/off 둘 다 ink로 둔다.
-            button.setIcon(icon_assets.get_icon(icon_key, theme.ink, theme.ink))
+            button.setIcon(
+                icon_assets.get_icon(
+                    icon_key, ink_off=theme.ink, ink_on=theme.ink, accent=theme.accent, panel=theme.panel
+                )
+            )
             button.setCheckable(True)
             button.setStyleSheet(rail_button_style(theme))
             # 마우스 클릭만 "이미 열린 패널을 다시 누르면 닫는다"는 토글 제스처를 갖는다
@@ -578,9 +595,21 @@ class MainWindow(QMainWindow):
         style = rail_button_style(theme)
         for button, icon_key in self._rail_buttons:
             button.setStyleSheet(style)
-            button.setIcon(icon_assets.get_icon(icon_key, theme.ink, theme.ink))
+            button.setIcon(
+                icon_assets.get_icon(
+                    icon_key, ink_off=theme.ink, ink_on=theme.ink, accent=theme.accent, panel=theme.panel
+                )
+            )
         for action, icon_name in self._toolbar_icon_actions:
-            action.setIcon(icon_assets.get_icon(icon_name, theme.ink, theme.accent_ink))
+            action.setIcon(
+                icon_assets.get_icon(
+                    icon_name,
+                    ink_off=theme.ink,
+                    ink_on=theme.accent_ink,
+                    accent=theme.accent,
+                    panel=theme.panel,
+                )
+            )
         self.annotate_view.refresh_icons(theme)
         self.read_view.viewer.apply_canvas_theme(theme.panel)
         self._theme_button.setText(f"🎨 {theme.label}")
