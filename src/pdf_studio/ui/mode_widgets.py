@@ -29,8 +29,10 @@ from ..pdf import PdfOpenError, classify_insertable
 from ..pdf.document import ANNOTATION_KIND_LABELS, COLOR_ADJUSTABLE_KINDS, AnnotationEntry
 from ..pdf.stamp_pipeline import SignatureNotFoundError, compose_stamp, extract_signature_png, tint_png
 from ..stamp_library import StampAsset, StampLibrary
+from . import icons as icon_assets
 from .page_list_widget import PageListWidget
 from .search_bar import SearchBar
+from .theme import Theme, get_active_theme
 from .viewer_widget import PdfViewerWidget
 
 # 공통 색 스트립(M5 CLAUDE.md 결정) — 밑줄·취소선·도형·잉크·스탬프(잉크 치환)가 공유한다.
@@ -126,6 +128,13 @@ ANNOTATE_TOOLS: list[tuple[str | None, str, str]] = [
 ]
 
 
+def _icon_key(tool_id: str | None) -> str:
+    """ANNOTATE_TOOLS의 tool_id를 icons.py의 아이콘 이름으로 — "선택"(팬/선택 도구)만
+    tool_id가 None이라 별도 키("select")로 매핑하고, 나머지는 tool_id 그대로가 곧
+    icons._ICON_BODIES의 키다."""
+    return tool_id if tool_id is not None else "select"
+
+
 class AnnotateModeWidget(QWidget):
     """주석 관련 위젯 모음 — 도구 상태·주석 생성 로직을 소유(§4-7 F6, M4).
 
@@ -215,9 +224,13 @@ class AnnotateModeWidget(QWidget):
         self._tool_group = QButtonGroup(self)
         self._tool_group.setExclusive(True)
         self._tool_buttons: dict[str | None, QToolButton] = {}
+        theme = get_active_theme()
         for tool_id, label, command_id in ANNOTATE_TOOLS:
             button = QToolButton(bar)
             button.setText(label)
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+            button.setIconSize(QSize(20, 20))
+            button.setIcon(icon_assets.get_icon(_icon_key(tool_id), theme.ink, theme.accent_ink))
             button.setCheckable(True)
             # 위젯이 동작을 직접 박지 않고 레지스트리만 거친다 — mode rail과 같은 원칙.
             button.clicked.connect(lambda _checked, cid=command_id: self._registry.execute(cid))
@@ -226,6 +239,13 @@ class AnnotateModeWidget(QWidget):
             bar_layout.addWidget(button)
         self._tool_buttons[None].setChecked(True)
         return bar
+
+    def refresh_icons(self, theme: Theme) -> None:
+        """테마가 바뀔 때(MainWindow._apply_theme) 도구 아이콘을 새 색으로 다시 그린다 —
+        QIcon은 QSS의 color 변경을 따라가지 않는 정적 픽스맵이라(icons.py 모듈 docstring
+        참조) 테마 전환마다 이 메서드를 호출해 다시 만들어야 한다."""
+        for tool_id, button in self._tool_buttons.items():
+            button.setIcon(icon_assets.get_icon(_icon_key(tool_id), theme.ink, theme.accent_ink))
 
     def _build_color_strip(self) -> QWidget:
         """밑줄·취소선·도형·잉크·스탬프가 공유하는 색 선택줄(M5) — 해당 도구가 선택된

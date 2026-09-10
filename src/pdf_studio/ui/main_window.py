@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QCloseEvent, QUndoCommand, QUndoStack
 from PySide6.QtWidgets import (
     QApplication,
@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 
 from ..app_settings import AppSettingsStore
 from ..commands import Command, CommandRegistry
+from . import icons as icon_assets
 from .command_palette import CommandPalette
 from .mode_widgets import AnnotateModeWidget, ComposeModeWidget, ReadModeWidget
 from .theme import build_stylesheet, get_active_theme, next_theme_id, rail_button_style, set_active_theme
@@ -64,7 +65,8 @@ class MainWindow(QMainWindow):
         # 둘 다 생성 시점에 get_active_theme()을 읽어 자기 색을 정하기 때문.
         self._settings_store = AppSettingsStore()
         set_active_theme(self._settings_store.load_theme())
-        self._rail_buttons: list[QToolButton] = []
+        self._rail_buttons: list[tuple[QToolButton, str]] = []  # (버튼, 아이콘 키) — 테마 전환용
+        self._toolbar_icon_actions: list[tuple[QAction, str]] = []  # 메인 툴바 4버튼 — 테마 전환용
 
         self._register_core_commands()
         self._load_keybindings()
@@ -417,13 +419,20 @@ class MainWindow(QMainWindow):
         self._theme_button.clicked.connect(self._cycle_theme)
         self.statusBar().addPermanentWidget(self._theme_button)
 
-    def _make_action(self, command_id: str, *, icon_text: str | None = None) -> QAction:
+    def _make_action(
+        self, command_id: str, *, icon_text: str | None = None, icon_name: str | None = None
+    ) -> QAction:
         """메뉴·툴바가 공유하는 QAction 생성 헬퍼 — 반드시 레지스트리를 거친다
-        (위젯에 동작을 직접 박지 않는다는 아키텍처 원칙, CLAUDE.md)."""
+        (위젯에 동작을 직접 박지 않는다는 아키텍처 원칙, CLAUDE.md). `icon_name`을 주면
+        듀오톤 아이콘(라운드7, icons.py)을 입힌다 — 메뉴 항목은 관례상 아이콘 없이
+        텍스트만 쓰므로 이 인자는 툴바 전용 호출에서만 넘긴다."""
         command = self.registry.get(command_id)
         action = QAction(icon_text or command.title, self)
         if icon_text:
             action.setToolTip(command.title)
+        if icon_name is not None:
+            theme = get_active_theme()
+            action.setIcon(icon_assets.get_icon(icon_name, theme.ink, theme.accent_ink))
         action.triggered.connect(lambda _checked=False, cid=command_id: self.registry.execute(cid))
         return action
 
@@ -475,13 +484,26 @@ class MainWindow(QMainWindow):
         "뒤"에 호출돼야 한다(_build_ui 참조)."""
         toolbar = self.addToolBar("메인 툴바")
         toolbar.setMovable(False)
-        toolbar.addAction(self._make_action("file.open", icon_text="📂 열기"))
-        toolbar.addAction(self._make_action("file.save", icon_text="💾 저장"))
+        # 아이콘 스타일 = 듀오톤(라운드7, design-system/projects/pdf-studio.md 참조) — 아이콘
+        # 위 캡션 텍스트 레이아웃은 annotate_view.tool_bar의 버튼들과 통일한다.
+        toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        open_action = self._make_action("file.open", icon_text="열기", icon_name="file_open")
+        save_action = self._make_action("file.save", icon_text="저장", icon_name="file_save")
+        zoom_in_action = self._make_action("view.zoom.in", icon_text="확대", icon_name="zoom_in")
+        zoom_reset_action = self._make_action("view.zoom.reset", icon_text="100% 줌", icon_name="zoom_reset")
+        toolbar.addAction(open_action)
+        toolbar.addAction(save_action)
         toolbar.addSeparator()
-        toolbar.addAction(self._make_action("view.zoom.in", icon_text="🔍 확대"))
-        toolbar.addAction(self._make_action("view.zoom.reset", icon_text="100% 줌"))
+        toolbar.addAction(zoom_in_action)
+        toolbar.addAction(zoom_reset_action)
         toolbar.addSeparator()
         toolbar.addWidget(self.annotate_view.tool_bar)
+        self._toolbar_icon_actions = [
+            (open_action, "file_open"),
+            (save_action, "file_save"),
+            (zoom_in_action, "zoom_in"),
+            (zoom_reset_action, "zoom_reset"),
+        ]
 
         # color_strip·stamp_options는 별도 둘째 줄에 둔다 — 첫 줄(파일·보기·도구
         # 9버튼)에 같이 넣었더니 일반적인 창 폭(<3000px)에서 QToolBar가 다 못 담을
@@ -518,16 +540,22 @@ class MainWindow(QMainWindow):
         # 하나도 안 열린 상태가 곧 읽기 모드라 별도 버튼이 필요 없다(버튼 id는
         # _switch_mode의 인덱스(0=읽기 1=주석 2=구성)와 맞춰 1·2만 등록 —
         # 0번은 전용 버튼이 없으므로 _switch_mode가 "버튼 없음"으로 처리한다).
-        for label, mode_index in [("주석목록", 1), ("구성", 2)]:
+        theme = get_active_theme()
+        for label, mode_index, icon_key in [("주석목록", 1, "notes_list"), ("구성", 2, "pages")]:
             button = QToolButton(rail)
             button.setText(label)
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+            button.setIconSize(QSize(20, 20))
+            # rail_button_style의 :checked는 배경만 옅게 물들 뿐 글자색은 그대로 ink라
+            # (메인 툴바의 꽉 찬 강조색 배경과 다름) 아이콘도 on/off 둘 다 ink로 둔다.
+            button.setIcon(icon_assets.get_icon(icon_key, theme.ink, theme.ink))
             button.setCheckable(True)
-            button.setStyleSheet(rail_button_style(get_active_theme()))
+            button.setStyleSheet(rail_button_style(theme))
             # 마우스 클릭만 "이미 열린 패널을 다시 누르면 닫는다"는 토글 제스처를 갖는다
             # (라운드4 확정) — 팔레트·단축키(app.mode.*)는 항상 그 모드로 그냥 전환한다.
             button.clicked.connect(lambda _checked, i=mode_index: self._on_rail_button_clicked(i))
             self._mode_group.addButton(button, mode_index)
-            self._rail_buttons.append(button)  # 테마 전환 시 스타일을 다시 입히려고 붙잡아 둠
+            self._rail_buttons.append((button, icon_key))  # 테마 전환 시 스타일·아이콘을 다시 입히려고 붙잡아 둠
             layout.addWidget(button)
         return rail
 
@@ -548,8 +576,12 @@ class MainWindow(QMainWindow):
         if app is not None:
             app.setStyleSheet(build_stylesheet(theme))
         style = rail_button_style(theme)
-        for button in self._rail_buttons:
+        for button, icon_key in self._rail_buttons:
             button.setStyleSheet(style)
+            button.setIcon(icon_assets.get_icon(icon_key, theme.ink, theme.ink))
+        for action, icon_name in self._toolbar_icon_actions:
+            action.setIcon(icon_assets.get_icon(icon_name, theme.ink, theme.accent_ink))
+        self.annotate_view.refresh_icons(theme)
         self.read_view.viewer.apply_canvas_theme(theme.panel)
         self._theme_button.setText(f"🎨 {theme.label}")
         self._theme_button.setToolTip(f"테마: {theme.label} — 클릭하면 다음 테마로")
