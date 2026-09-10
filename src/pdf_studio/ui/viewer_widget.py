@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 from ..pdf.document import RENDER_SCALE_FACTOR, PdfDocument, PdfOpenError
 from ..view_state import ViewState, ViewStateStore
 from .layout import PageLayout, compute_page_layout, current_page_index, visible_page_range
+from .theme import get_active_theme
 
 PAGE_SPACING = 8.0  # pt 단위(zoom=1 기준)
 VISIBLE_BUFFER_PAGES = 1  # 뷰포트 위아래로 미리 렌더해 둘 페이지 수
@@ -41,10 +42,20 @@ ANNOTATION_OVERLAY_STYLE: dict[str | None, tuple[QColor | None, QColor | None]] 
     None: (QColor(190, 190, 190, 90), QColor(140, 140, 140)),
 }
 
-# 캔버스 위에서 새 주석을 그리는 동안 보여주는 임시 미리보기 스타일(코랄 — 크롬 강조색을
-# 여기서만 예외적으로 씀. 확정된 주석 색과 헷갈리지 않게 "지금 그리는 중" 신호로만 쓰기 때문).
-DRAW_PREVIEW_PEN = QPen(QColor("#da7756"), 1, Qt.PenStyle.DashLine)
-DRAW_PREVIEW_BRUSH = QBrush(QColor(218, 119, 86, 60))
+# 캔버스 위에서 새 주석을 그리는 동안 보여주는 임시 미리보기 스타일 — 크롬 강조색을
+# 여기서만 예외적으로 씀(확정된 주석 색과 헷갈리지 않게 "지금 그리는 중" 신호로만 쓰기
+# 때문). 테마가 바뀌면 강조색도 바뀌어야 하므로 상수가 아니라 호출 시점에 활성 테마를
+# 읽는 함수로 둔다(라운드6, theme.py).
+def _draw_preview_pen() -> QPen:
+    return QPen(QColor(get_active_theme().accent), 1, Qt.PenStyle.DashLine)
+
+
+def _draw_preview_brush() -> QBrush:
+    color = QColor(get_active_theme().accent)
+    color.setAlpha(60)
+    return QBrush(color)
+
+
 MIN_DRAG_SIZE_PT = 3.0  # 이보다 작은 드래그는 실수 클릭으로 보고 버린다
 
 
@@ -92,6 +103,11 @@ class PdfViewerWidget(QGraphicsView):
         self.setScene(self._scene)
         self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
         self.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        # 캔버스 배경(페이지 사이 여백)은 QSS가 아니라 setBackgroundBrush로 직접 칠한다 —
+        # QGraphicsView의 viewport는 전역 스타일시트의 QWidget 계열 선택자를 항상 따르지
+        # 않아(theme.build_stylesheet가 QWidget을 통째로 건드리지 않는 이유이기도 함),
+        # 테마 전환 시 MainWindow가 apply_canvas_theme()을 직접 불러 갱신한다.
+        self.apply_canvas_theme(get_active_theme().panel)
 
         self._view_state_store = view_state_store or ViewStateStore()
         self._document: PdfDocument | None = None
@@ -204,6 +220,12 @@ class PdfViewerWidget(QGraphicsView):
         self.scale(factor, factor)
         self.zoom_changed.emit(self._zoom)
         self._update_visible_pages()
+
+    def apply_canvas_theme(self, panel_hex: str) -> None:
+        """캔버스 배경(페이지 사이 여백)을 테마의 panel 색으로 칠한다 — PDF 페이지(용지)
+        자체는 `_PageSlot.background`가 항상 흰색으로 그리므로(document.py 무관, M2 결정)
+        이 메서드가 건드리는 건 그 바깥 여백뿐이다."""
+        self.setBackgroundBrush(QBrush(QColor(panel_hex)))
 
     def zoom_in(self) -> None:
         self.set_zoom(self._zoom * ZOOM_STEP)
@@ -446,12 +468,12 @@ class PdfViewerWidget(QGraphicsView):
         if self._draw_tool == "ink":
             self._ink_points = [local_pos]
             path_item = QGraphicsPathItem(background)
-            path_item.setPen(DRAW_PREVIEW_PEN)
+            path_item.setPen(_draw_preview_pen())
             self._drag_preview_item = path_item
         else:
             rect_item = QGraphicsRectItem(QRectF(local_pos, local_pos), background)
-            rect_item.setPen(DRAW_PREVIEW_PEN)
-            rect_item.setBrush(DRAW_PREVIEW_BRUSH)
+            rect_item.setPen(_draw_preview_pen())
+            rect_item.setBrush(_draw_preview_brush())
             self._drag_preview_item = rect_item
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802 — Qt 오버라이드 이름 규약

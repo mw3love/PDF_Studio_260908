@@ -2,9 +2,9 @@
 
 이 파일은 Claude Code가 이 저장소에서 작업할 때 참고하는 지침이다.
 
-## 현재 상태 (2026-09-09)
+## 현재 상태 (2026-09-10)
 
-**M0·M1·M2·M3·M4·M5·M6a·M6b·M6c·M7 구현 완료.** 커맨드 레지스트리 + 앱 셸(M0), 실제 PDF 뷰어(M1 — 렌더 캐시·줌·팬·N2 상태복원), 문구 검색(M2 — 텍스트 PDF 하이라이트+점프), 페이지 구성 모드(M3 — 삽입/삭제/회전/순서변경 + 썸네일 패널), 주석 + 저장/자동저장(M4 — 하이라이트·밑줄·취소선·펜(내부 kind는 ink)·사각형(내부 kind는 shape)·텍스트상자·메모 7종 + `file.save`/`file.save_as` + N3 5분 자동저장), 스탬프(M5 — 사인·도장 사진 추출 → 보관함 → 배치·잉크 색 치환·저장, PRD §4-4 F3) + 밑줄·취소선·사각형·펜·스탬프 공통 색 스트립에 이어 스캔본 OCR 텍스트 검색(M6a — 게이트웨이 비전 LLM으로 스캔 페이지 텍스트를 뽑아 문구 검색→페이지 점프, 하이라이트 없음), 스캔본 OCR bbox 하이라이트 + 투명 텍스트 레이어 영구 심기(M6b — Tesseract 5.4.0, 선택 설치), 그리고 두 엔진을 문자 단위로 정렬해 텍스트 정확도·좌표 정확도 결손을 동시에 메우는 하이브리드 정렬(M6c — `difflib.SequenceMatcher`)까지 붙었다. `src/pdf_studio/`.
+**M0·M1·M2·M3·M4·M5·M6a·M6b·M6c·M7 구현 완료 + 테마 시스템(라운드6).** 커맨드 레지스트리 + 앱 셸(M0), 실제 PDF 뷰어(M1 — 렌더 캐시·줌·팬·N2 상태복원), 문구 검색(M2 — 텍스트 PDF 하이라이트+점프), 페이지 구성 모드(M3 — 삽입/삭제/회전/순서변경 + 썸네일 패널), 주석 + 저장/자동저장(M4 — 하이라이트·밑줄·취소선·펜(내부 kind는 ink)·사각형(내부 kind는 shape)·텍스트상자·메모 7종 + `file.save`/`file.save_as` + N3 5분 자동저장), 스탬프(M5 — 사인·도장 사진 추출 → 보관함 → 배치·잉크 색 치환·저장, PRD §4-4 F3) + 밑줄·취소선·사각형·펜·스탬프 공통 색 스트립에 이어 스캔본 OCR 텍스트 검색(M6a — 게이트웨이 비전 LLM으로 스캔 페이지 텍스트를 뽑아 문구 검색→페이지 점프, 하이라이트 없음), 스캔본 OCR bbox 하이라이트 + 투명 텍스트 레이어 영구 심기(M6b — Tesseract 5.4.0, 선택 설치), 두 엔진을 문자 단위로 정렬해 텍스트 정확도·좌표 정확도 결손을 동시에 메우는 하이브리드 정렬(M6c — `difflib.SequenceMatcher`), 그리고 선택 가능한 테마 3종(코랄·클래식·다크 앰버, 상태바 순환 버튼 — `src/pdf_studio/ui/theme.py`)까지 붙었다. `src/pdf_studio/`.
 
 구조: `src/pdf_studio/commands/`(`Command`·`CommandRegistry` — 검색·실행·`QUndoStack` 연동·단축키 바인딩·JSON 로드/저장/충돌감지/기본값복원, `page_commands.py` — 페이지 삽입/삭제/회전/순서변경의 `QUndoCommand`, `annotation_commands.py`(M4, M5에서 `color` 인자 추가) — `AddAnnotationCommand`/`DeleteAnnotationCommand`) · `src/pdf_studio/pdf/`(`PdfDocument` — fitz 래핑, 고정배율 렌더(`annots=False`, M4) + `LRUCache`(M5: `invalidate(key)` 단건 무효화 추가) + `search_page`/`search_document`(M6a: 스캔본은 bbox 없이 `(page_index, None)`로 페이지 단위 매치, M6b: Tesseract 준비되면 `_scanned_page_words`/`_match_ocr_words`로 실제 bbox를 채우고 `_ensure_ocr_text_layer`로 투명 텍스트를 영구 심음, M6c: `_aligned_ocr_words`로 LLM 텍스트와 정렬해 검증된(`matched=True`) 단어만 매칭·레이어 삽입에 쓰고, 정렬 안 된 구간은 페이지 단위 폴백) + M3 편집 메서드 `insert_pdf`/`insert_image`/`delete_page`/`insert_page_bytes`/`move_page`/`rotate_page`/`set_page_rotation` + M4 `add_annotation`/`delete_annotation`/`list_annotations`/`iter_all_annotation_rects`/`save`/`save_as`/`is_dirty`(M5: `add_annotation`에 `color` 인자, `kind="stamp"` 분기, `AnnotationEntry.color` 필드 추가), `classify_insertable()` — 확장자로 pdf/image/None 판정, `stamp_pipeline.py`(M5) — Pillow+numpy 사인 추출(`extract_signature_png`)·색 치환(`tint_png`)·회전/투명도 합성(`compose_stamp`), `ocr_pipeline.py`(M6a) — 스캔본 판정(`is_scanned_page`)·게이트웨이 입력 렌더(`render_page_data_uri`)·비전 LLM 텍스트 추출(`extract_text_via_gateway`), M6b 추가 — Tesseract 탐지(`find_tesseract_exe`/`find_tessdata_dir`/`is_tesseract_ready`)·TSV 단어 OCR(`run_tesseract_words`, `TesseractWord` 데이터클래스), M6c 추가 — `difflib.SequenceMatcher` 기반 정렬(`align_words_with_llm_text`, `AlignedWord` 데이터클래스)) · `src/pdf_studio/stamp_library.py`(M5) — `%APPDATA%\PDF Studio\stamps\`에 등록된 스탬프 PNG+메타데이터 저장(문서와 무관한 앱 전역 보관함, view_state.py와 같은 원자적 교체 패턴) · `src/pdf_studio/ui/`(`MainWindow` — 모드 전환 시 `PdfViewerWidget` 인스턴스 하나를 read/annotate 캔버스 사이로 reparent(M4) + N3 자동저장 `QTimer`, `CommandPalette`, `PdfViewerWidget` — `QGraphicsView` 연속스크롤 뷰어 + 검색 하이라이트/이동(M6a: bbox 없는 OCR 매치는 하이라이트 아이템을 만들지 않고 페이지 점프만 — M6b는 이 뷰어 쪽 분기를 그대로 재사용, `document.py`가 실제 bbox를 채워주면 자연히 하이라이트 경로를 탐) + `reload_after_mutation()`(M3) + M4 주석 오버레이 렌더(`render_annotations()`, M5: 주석별 실제 저장색 반영)·드로잉 제스처(`set_draw_tool`/마우스 이벤트, M5: `stamp`는 클릭 즉시 배치)·`save_document`/`save_document_as`, `SearchBar` — Ctrl+F 검색바, `PageListWidget` — 페이지 구성 모드의 드래그 리스트(내부 순서변경 + 탐색기 파일 드롭), `layout.py` — 순수 페이지 배치 계산, `mode_widgets.py` — 모드별 위젯(M4: `AnnotateModeWidget` — 도구 툴바 + 주석 목록 패널, M5: 스탬프 도구·공통 색 스트립·스탬프 옵션바(보관함 팝오버·회전·투명도·너비) 추가)) · `src/pdf_studio/view_state.py`(N2 — `%APPDATA%\PDF Studio\view_state.json`에 문서별 줌·페이지 저장) · `src/pdf_studio/resources/default_keybindings.json`. 실행은 `python run.py`(리포 루트, `src`를 sys.path에 얹는 얇은 런처).
 
@@ -88,7 +88,17 @@ PRD §9 로드맵의 M0~M7이 모두 완료됐다(2026-09-09, `context_menu.inst
 
 **⚠ 별도로 발견한, 이번 스코프 밖의 관찰 — `go_to_page()`/`current_page` 1페이지 오차.** 구성 패널 클릭→스크롤 이동 기능을 검증하던 중, `viewer.go_to_page(2)`를 호출해도 `viewer.current_page`가 종종 `1`로 보고되는 걸 발견함(뷰포트가 한 페이지보다 커서 여러 페이지가 동시에 보일 때 — `current_page_index()`의 경계 판정 반올림으로 추정, 코드 추적만 했고 직접 고치진 않음). `PdfViewerWidget.current_page`/`go_to_page`는 M1부터 있던 기존 API로 이 세션에서 새로 만든 게 아니라 그대로 재사용한 것 — 이번 라운드5 작업으로 생긴 버그는 아니지만, 검색 점프(M2)·페이지 이동(N2 상태복원)에도 같은 API가 쓰이므로 영향 범위가 넓을 수 있음. 다음에 실제로 문제가 되면(예: 페이지 번호 표시가 실제 스크롤 위치와 다르게 보임) 조사할 것 — 지금은 관찰만 기록.
 
-**UI 시안 베이크오프 완료 — §3-1·§3-3 확정** (2026-09-08). 모드 전환 = **A1(좌측 아이콘 레일)**, 페이지 구성 = **좌측 세로 리스트(폭 가변) + 메인 캔버스 확대 미리보기**(메인영역 그리드 방식 폐기), 삽입 드롭존 = **캐럿**(외부 탐색기 드래그·우클릭 삽입 메뉴 병행), 다중선택 = **체크박스**, 강조색 = **코랄**(1차값 `#da7756` — M0에서 이미 스타일에 반영, 정확한 hex는 화면으로 최종 확인 필요 — 근거·탈락 후보는 `~/.claude/design-system/projects/pdf-studio.md`).
+**UI 시안 베이크오프 완료 — §3-1·§3-3 확정** (2026-09-08). 모드 전환 = **A1(좌측 아이콘 레일)**, 페이지 구성 = **좌측 세로 리스트(폭 가변) + 메인 캔버스 확대 미리보기**(메인영역 그리드 방식 폐기), 삽입 드롭존 = **캐럿**(외부 탐색기 드래그·우클릭 삽입 메뉴 병행), 다중선택 = **체크박스**, 강조색 = **코랄**(1차값 `#da7756` — M0에서 이미 스타일에 반영, 정확한 hex는 화면으로 최종 확인 필요 — 근거·탈락 후보는 `~/.claude/design-system/projects/pdf-studio.md`). ⚠ 강조색 단일값 결정은 아래 라운드6으로 대체됨(선택 가능한 테마 3종).
+
+**테마 시스템 구현(라운드6, 2026-09-10)** — `/design-bakeoff` "처음부터 다시" 요청 → `deep-interview`로 재점검한 결과, 구조(레일+상시 툴바+탭 전환형 패널)는 라운드5와 사실상 같음이 PDF-XChange·Foxit 구조 조사로 확인돼 재작업 없이 유지, 시각 스타일만 다시 베이크오프(아티팩트 `f18bd7ba`, `~/.claude/design-system/projects/pdf-studio.md` 라운드6). 3안 전부 "좋음" 판정 → 라운드2와 같은 "N개 다 좋다 → 가변값" 패턴으로 **선택 가능한 테마 3종**(코랄·클래식·다크 앰버)으로 확정, 그 자리에서 바로 구현까지 진행(사용자 확인).
+
+- `src/pdf_studio/ui/theme.py`(신설) — `Theme` 데이터클래스 + `THEMES`(코랄/클래식/다크 앰버 hex 토큰) + `build_stylesheet()`(앱 크롬 전용 QSS — 의도적으로 `QWidget`을 통째로 안 건드림, 아래 참조) + `rail_button_style()` + `next_theme_id()`(상태바 순환용).
+- `src/pdf_studio/app_settings.py`(신설) — `AppSettingsStore`: 선택한 테마를 `%APPDATA%\PDF Studio\settings.json`에 저장(view_state.py와 같은 tmp+`os.replace` 원자적 교체 패턴 재사용). 문서별 상태(view_state.py)와 달리 앱 전역 설정이라 분리.
+- `MainWindow`에 상태바 순환 버튼(라운드6 확정 — 메뉴 하위가 아니라 항상 보이는 자리) 추가, 클릭마다 `THEME_ORDER`를 한 칸씩 돎. `_apply_theme()`이 QApplication 전역 스타일시트·레일 버튼 개별 스타일·캔버스 배경 세 곳을 함께 맞춘다.
+- **PDF 용지·주석 마킹 색(하이라이트·밑줄 등)은 테마 무관 고정** — 라운드6 결정 그대로, `document.py`/`viewer_widget.py`의 기존 주석 색 상수는 손대지 않음. 크롬에서 유일하게 테마를 따라야 했던 예외는 `viewer_widget.py`의 그리기-미리보기 펜(원래 코랄 상수 하드코딩, "크롬 강조색을 여기서만 예외적으로 씀"이라고 이미 주석에 적혀 있었음)뿐이라 이걸 활성 테마를 읽는 함수(`_draw_preview_pen`/`_draw_preview_brush`)로 바꿈. `CORAL` 전역 상수(`mode_widgets.py`)는 제거.
+- **캔버스 배경은 QSS가 아니라 `QGraphicsView.setBackgroundBrush()`로 직접 칠한다** — `QGraphicsView`의 viewport가 전역 스타일시트의 `QWidget` 계열 선택자를 항상 따르지 않는다는 이유로, `build_stylesheet()`가 애초에 `QWidget`을 통째로 건드리지 않도록 설계(크롬에 해당하는 위젯만 오브젝트네임·클래스명으로 콕 집어 스타일링) — `PdfViewerWidget.apply_canvas_theme()`이 별도로 담당.
+- **베이크오프 목업의 "아이콘 굵기" 축은 코드에 반영 안 함** — 현재 앱의 툴바 버튼은 벡터 아이콘이 아니라 텍스트 라벨(+이모지 몇 개)이라 대응하는 속성이 없음. 색(bg·panel·ink·accent·border)만 실제로 옮겨졌고, 아이콘 시스템이 생기면 그때 같이 다룰 것(지금 로드맵엔 없음).
+- **검증 — 실조건검증.** 오프스크린이 아니라 실제 GUI 프로세스(`MainWindow.show()`)로 코랄→클래식→다크 앰버→코랄(순환 wrap) 전 구간을 실행, 매 단계 `w.grab()` 스크린샷으로 직접 확인(메뉴바·툴바·레일·상태바·빈 화면 라벨 색 전부 전환됨, 다크 테마에서 메뉴 텍스트 대비도 확대 크롭으로 재확인). `%APPDATA%\PDF Studio\settings.json`에 실제로 `{"theme": "coral"}`이 쓰이는 것까지 실 파일 I/O로 확인. **여전히 미확인**: 실제 마우스로 상태바 버튼을 클릭하는 제스처 자체(코드상 `clicked` 시그널 경로는 다른 툴바 버튼들과 동일 패턴이라 별도 기능 버그 위험은 낮음), 세 테마 각각에서 실제 PDF 문서를 열어 놓은 상태(주석 오버레이·썸네일 등과의 조합)의 육안 확인 — 이번 검증은 빈 문서 상태로만 했음.
 
 ## Project Overview
 
@@ -130,11 +140,11 @@ HWP COM 로직은 **복사해서** 이식했다(공용 패키지화는 두 앱�
 
 기능 추가 시 체크: ⓐ 커맨드로 등록했나 ⓑ undo 스택에 들어가나 ⓒ 설정을 늘리지 않고 기본값으로 옳게 동작하나.
 
-## UI 모드 3개
+## "모드" — 이름만 남은 개념 (라운드6, 2026-09-10로 재정리)
 
-`읽기`(기본·크롬 최소) / `주석`(좌측 주석 목록 패널) / `페이지 구성`(좌측 세로 리스트 + 메인 캔버스 확대 미리보기 — 그리드 아님, §3-3 참조). 전환 UI는 좌측 아이콘 레일(A1). 리본 탭 대신 이 3개. 기본 도구는 **손(팬)**.
+`읽기`/`주석`/`페이지 구성`이라는 이름은 남아있지만, **배타적으로 전환되는 캔버스는 애초에 없다** — `ReadModeWidget`이 들고 있는 `PdfViewerWidget` 인스턴스 하나를 세 "모드" 내내 그대로 공유하고, 레일 버튼(`주석목록`·`구성`)이 하는 일은 그 옆 `side_panel_stack`(탭 전환형 단일 패널)의 내용을 고르고 여닫는 것뿐이다(위 "뼈대 재검토 3라운드 반영 완료" 참조). `deep-interview`로 PDF-XChange·Foxit 구조를 조사해 재확인한 결과이기도 함(design-system 라운드6) — 두 앱 다 "모드"라는 개념 없이 상시 툴바 + 탭 전환형 네비게이션 패널만 있고, 지금 코드가 이미 그 패턴과 같다. 기본 도구는 **손(팬)**.
 
-**⚠ 아래는 M0가 실제로 구현한 현재 코드 상태다 — PRD §3-1/§4-7이 2026-09-09에 이미 이걸 뒤집는 재검토를 확정해 뒀으나 코드 미반영 상태.** 다음에 손댈 때는 "레일 클릭 = 캔버스 자체 교체"가 아니라 "레일 클릭 = 캔버스는 그대로 두고 오른쪽에 패널만 열기"로, 메뉴바+상단 툴바를 새로 추가해야 한다. 자세한 확정 스펙·근거는 PRD §3-1·§4-7과 `~/.claude/design-system/projects/pdf-studio.md` 라운드4 참조.
+굳이 구분하자면: 주석 도구(하이라이트·밑줄 등)는 패널 상태와 무관하게 상시 툴바에 있고, "모드"라는 이름이 실제로 가리키는 건 오직 "지금 열려 있는 사이드 패널이 무엇인가"(없음=읽기/주석목록/구성) 하나뿐이다. `app.mode.*` 커맨드 ID는 하위호환으로 남아있으나 실제 동작은 "그 패널을 연다"임.
 
 ## 개발 문서 업데이트 규칙
 

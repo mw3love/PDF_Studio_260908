@@ -6,6 +6,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QAction, QCloseEvent, QUndoCommand, QUndoStack
 from PySide6.QtWidgets import (
+    QApplication,
     QButtonGroup,
     QFileDialog,
     QHBoxLayout,
@@ -18,20 +19,17 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..app_settings import AppSettingsStore
 from ..commands import Command, CommandRegistry
 from .command_palette import CommandPalette
-from .mode_widgets import CORAL, AnnotateModeWidget, ComposeModeWidget, ReadModeWidget
+from .mode_widgets import AnnotateModeWidget, ComposeModeWidget, ReadModeWidget
+from .theme import build_stylesheet, get_active_theme, next_theme_id, rail_button_style, set_active_theme
 
 AUTOSAVE_INTERVAL_MS = 5 * 60 * 1000  # PRD §5 N3 — 기본 5분 간격
 
 DEFAULT_KEYBINDINGS_PATH = (
     Path(__file__).resolve().parent.parent / "resources" / "default_keybindings.json"
 )
-
-RAIL_BUTTON_STYLE = f"""
-QToolButton {{ border: none; padding: 12px 4px; }}
-QToolButton:checked {{ border-left: 3px solid {CORAL}; background: rgba(218, 119, 86, 0.12); }}
-"""
 
 
 class _IncrementDemoCounter(QUndoCommand):
@@ -61,12 +59,22 @@ class MainWindow(QMainWindow):
         self.undo_stack = QUndoStack(self)
         self.registry = CommandRegistry(self.undo_stack)
 
+        # 테마(라운드6, design-system/projects/pdf-studio.md) — 저장된 선택을 UI를 짓기
+        # "전"에 활성화해야 한다. 레일 버튼(_build_mode_rail)과 뷰어(PdfViewerWidget.__init__)
+        # 둘 다 생성 시점에 get_active_theme()을 읽어 자기 색을 정하기 때문.
+        self._settings_store = AppSettingsStore()
+        set_active_theme(self._settings_store.load_theme())
+        self._rail_buttons: list[QToolButton] = []
+
         self._register_core_commands()
         self._load_keybindings()
 
         self._build_ui()
         self.registry.bind_shortcuts(self)
         self._refresh_status()
+        # QApplication 전역 스타일시트·상태바 버튼 라벨은 위젯이 다 지어진 뒤에 맞춘다
+        # (persist=False — 방금 로드한 값을 그대로 다시 쓰는 것뿐이라 디스크 쓰기는 불필요).
+        self._apply_theme(get_active_theme().id, persist=False)
 
         # N3(PRD §5) — 5분마다 조용히 저장. is_dirty가 False면 아무 것도 안 하므로
         # 문서를 안 연 상태·이미 저장된 상태에서는 부작용이 없다.
@@ -369,6 +377,7 @@ class MainWindow(QMainWindow):
         self._splitter = QSplitter(Qt.Orientation.Horizontal, central)
 
         self.side_panel_stack = QStackedWidget(self._splitter)
+        self.side_panel_stack.setObjectName("sidePanel")  # 색은 theme.build_stylesheet가 입힌다
         self._splitter.addWidget(self.side_panel_stack)
 
         self.read_view = ReadModeWidget()
@@ -399,6 +408,13 @@ class MainWindow(QMainWindow):
 
         self.setCentralWidget(central)
         self.setStatusBar(QStatusBar(self))
+
+        # 상태바 순환 버튼(라운드6 확정 — 메뉴 하위가 아니라 항상 보이는 자리에 둔다).
+        # 클릭할 때마다 THEME_ORDER를 한 칸씩 순환한다.
+        self._theme_button = QToolButton(self)
+        self._theme_button.setAutoRaise(True)
+        self._theme_button.clicked.connect(self._cycle_theme)
+        self.statusBar().addPermanentWidget(self._theme_button)
 
     def _make_action(self, command_id: str, *, icon_text: str | None = None) -> QAction:
         """메뉴·툴바가 공유하는 QAction 생성 헬퍼 — 반드시 레지스트리를 거친다
@@ -488,6 +504,7 @@ class MainWindow(QMainWindow):
 
     def _build_mode_rail(self) -> QWidget:
         rail = QWidget(self)
+        rail.setObjectName("modeRail")  # 색은 theme.build_stylesheet가 입힌다
         rail.setFixedWidth(62)
         layout = QVBoxLayout(rail)
         layout.setContentsMargins(0, 8, 0, 0)
@@ -504,11 +521,12 @@ class MainWindow(QMainWindow):
             button = QToolButton(rail)
             button.setText(label)
             button.setCheckable(True)
-            button.setStyleSheet(RAIL_BUTTON_STYLE)
+            button.setStyleSheet(rail_button_style(get_active_theme()))
             # 마우스 클릭만 "이미 열린 패널을 다시 누르면 닫는다"는 토글 제스처를 갖는다
             # (라운드4 확정) — 팔레트·단축키(app.mode.*)는 항상 그 모드로 그냥 전환한다.
             button.clicked.connect(lambda _checked, i=mode_index: self._on_rail_button_clicked(i))
             self._mode_group.addButton(button, mode_index)
+            self._rail_buttons.append(button)  # 테마 전환 시 스타일을 다시 입히려고 붙잡아 둠
             layout.addWidget(button)
         return rail
 
@@ -516,6 +534,26 @@ class MainWindow(QMainWindow):
 
     def _open_palette(self) -> None:
         CommandPalette(self.registry, self).exec()
+
+    def _cycle_theme(self) -> None:
+        self._apply_theme(next_theme_id(get_active_theme().id))
+
+    def _apply_theme(self, theme_id: str, *, persist: bool = True) -> None:
+        """테마 3종(라운드6) 전환 — QApplication 전역 스타일시트(크롬)·레일 버튼(개별
+        setStyleSheet라 전역 시트로는 안 닿음)·캔버스 배경(QSS로 안 닿는 이유는
+        viewer_widget.py 참조) 세 곳을 함께 맞춘다."""
+        theme = set_active_theme(theme_id)
+        app = QApplication.instance()
+        if app is not None:
+            app.setStyleSheet(build_stylesheet(theme))
+        style = rail_button_style(theme)
+        for button in self._rail_buttons:
+            button.setStyleSheet(style)
+        self.read_view.viewer.apply_canvas_theme(theme.panel)
+        self._theme_button.setText(f"🎨 {theme.label}")
+        self._theme_button.setToolTip(f"테마: {theme.label} — 클릭하면 다음 테마로")
+        if persist:
+            self._settings_store.save_theme(theme.id)
 
     def _on_rail_button_clicked(self, index: int) -> None:
         if index != 0 and self._active_mode == index:

@@ -33,8 +33,6 @@ from .page_list_widget import PageListWidget
 from .search_bar import SearchBar
 from .viewer_widget import PdfViewerWidget
 
-CORAL = "#da7756"  # 1차 추정치 — 실제 화면 확인 후 최종 확정 (PRD §3-1, design-system 로그 참조)
-
 # 공통 색 스트립(M5 CLAUDE.md 결정) — 밑줄·취소선·도형·잉크·스탬프(잉크 치환)가 공유한다.
 # None(기본)은 "그 kind의 원래 기본색을 쓴다"는 뜻 — 스탬프에선 "추출된 원색(보통 검정)
 # 그대로"와 같다. 값은 fitz 관례(0~1 RGB).
@@ -60,6 +58,7 @@ class ReadModeWidget(QWidget):
         self.viewer = PdfViewerWidget(self)
 
         self._empty_label = QLabel("Ctrl+O로 PDF 열기", self)
+        self._empty_label.setObjectName("emptyStateLabel")  # 색은 theme.build_stylesheet가 입힌다
         self._empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         self.search_bar = SearchBar(self)
@@ -182,7 +181,8 @@ class AnnotateModeWidget(QWidget):
         layout.setSpacing(4)
 
         list_header = QLabel("주석 목록", self)
-        list_header.setStyleSheet("font-weight: 600; color: #666f7d; font-size: 11px;")
+        list_header.setObjectName("panelHeader")  # 색은 theme.build_stylesheet가 입힌다(라운드6)
+        list_header.setStyleSheet("font-weight: 600; font-size: 11px;")
         layout.addWidget(list_header)
 
         self.panel = QListWidget(self)
