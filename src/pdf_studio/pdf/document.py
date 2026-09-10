@@ -572,6 +572,42 @@ class PdfDocument:
     # 픽스맵에 안 구워지고, PdfViewerWidget이 오버레이 아이템으로 그린다. 그래서 이 아래
     # 메서드들은 self._cache.clear()를 호출하지 않는다(M3 구조 편집과의 의도적 차이).
 
+    def words_in_rect(self, page_index: int, rect: QRectF) -> QRectF | None:
+        """rect(페이지 로컬 pt)와 겹치는 실제 텍스트 단어들의 합집합 bbox — "하이라이트"
+        도구가 드래그한 사각형을 실제 글자 경계에 맞춰 스냅하는 데 쓴다(라운드6, PRD
+        §4-7 — 사용자 확정: 하이라이트=텍스트 정밀 스냅, 자유영역 하이라이트는 이 스냅을
+        안 타고 드래그한 사각형을 그대로 쓴다 — 텍스트·이미지 구분 없이 쓰는 게 그 도구의
+        존재 이유이므로 별개 경로로 둔다, mode_widgets.py `_on_gesture_completed` 참조).
+
+        텍스트가 전혀 안 걸리면 None — 네이티브 텍스트가 있는 페이지에서 이미지 위를
+        드래그한 경우 등, 호출자가 원본 드래그 사각형으로 폴백한다.
+
+        스캔본(네이티브 텍스트가 없는 페이지)은 Tesseract가 준비돼 있으면(M6b) 그 단어
+        목록에서 같은 방식으로 찾는다 — 게이트웨이 LLM 호출(M6a)은 검색 전용 기능이라
+        여기서는 쓰지 않는다(주석을 찍을 때마다 과금하는 건 과함)."""
+        page = self._doc[page_index]
+        fitz_rect = _qrectf_to_fitz(rect)
+        native_words = page.get_text("words")
+        matched_native = [
+            w for w in native_words if fitz.Rect(w[0], w[1], w[2], w[3]).intersects(fitz_rect)
+        ]
+        if matched_native:
+            x0 = min(w[0] for w in matched_native)
+            y0 = min(w[1] for w in matched_native)
+            x1 = max(w[2] for w in matched_native)
+            y1 = max(w[3] for w in matched_native)
+            return QRectF(x0, y0, x1 - x0, y1 - y0)
+        if ocr_pipeline.is_scanned_page(page) and ocr_pipeline.is_tesseract_ready():
+            matched_ocr = [
+                w for w in self._scanned_page_words(page_index) if w.rect.intersects(rect)
+            ]
+            if matched_ocr:
+                union = matched_ocr[0].rect
+                for word in matched_ocr[1:]:
+                    union = union.united(word.rect)
+                return QRectF(union)
+        return None
+
     def add_annotation(
         self,
         page_index: int,

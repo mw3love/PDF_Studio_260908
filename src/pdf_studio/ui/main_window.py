@@ -272,6 +272,7 @@ class MainWindow(QMainWindow):
         for tool_id, title, command_id in [
             (None, "선택 도구", "annotate.tool.select"),
             ("highlight", "하이라이트 도구", "annotate.tool.highlight"),
+            ("freeform_highlight", "자유영역 하이라이트 도구", "annotate.tool.freeform_highlight"),
             ("underline", "밑줄 도구", "annotate.tool.underline"),
             ("strikeout", "취소선 도구", "annotate.tool.strikeout"),
             ("ink", "잉크 도구", "annotate.tool.ink"),

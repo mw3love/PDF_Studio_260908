@@ -107,14 +107,19 @@ class ReadModeWidget(QWidget):
 
 ANNOTATE_TOOLS: list[tuple[str | None, str, str]] = [
     # (draw_tool_id|None(팬/선택), 버튼 라벨, command_id)
+    # 순서 = 라운드6(design-system/projects/pdf-studio.md) 확정 — 실사용 빈도 반영:
+    # 하이라이트·자유영역·사각형(빨강 네모 용도)을 먼저, 나머지는 뒤로(2026-09-10).
     (None, "선택", "annotate.tool.select"),
     ("highlight", "하이라이트", "annotate.tool.highlight"),
+    # 자유영역 = 텍스트 스냅 없이 드래그한 사각형 그대로(_on_gesture_completed 참조) —
+    # "텍스트·이미지 구분 없이 쓴다"는 사용자 확인(2026-09-10)에 맞춘 별도 도구.
+    ("freeform_highlight", "자유영역", "annotate.tool.freeform_highlight"),
+    ("shape", "사각형", "annotate.tool.shape"),
     ("underline", "밑줄", "annotate.tool.underline"),
     ("strikeout", "취소선", "annotate.tool.strikeout"),
-    # 표시 라벨만 "펜"/"사각형"으로 바꿈(사용자 피드백, 2026-09-09) — kind="ink"/"shape"
-    # 내부 식별자는 PDF 표준 주석 타입 이름(Ink/Square)과 그대로 맞춰 안 건드림.
+    # 표시 라벨만 "펜"으로 바꿈(사용자 피드백, 2026-09-09) — kind="ink" 내부 식별자는
+    # PDF 표준 주석 타입 이름(Ink)과 그대로 맞춰 안 건드림.
     ("ink", "펜", "annotate.tool.ink"),
-    ("shape", "사각형", "annotate.tool.shape"),
     ("freetext", "텍스트 상자", "annotate.tool.freetext"),
     ("note", "메모", "annotate.tool.note"),
     ("stamp", "스탬프", "annotate.tool.stamp"),
@@ -452,13 +457,27 @@ class AnnotateModeWidget(QWidget):
     def _on_gesture_completed(self, kind: str, page_index: int, geometry: object) -> None:
         """캔버스 드래그/클릭 제스처가 끝났을 때(PdfViewerWidget.annotation_gesture_completed).
         freetext·메모는 내용을 먼저 물어본다 — 취소하면 아무것도 만들지 않는다. 스탬프는
-        geometry가 클릭 위치(QPointF)뿐이라 여기서 배치 rect·최종 이미지를 완성한다."""
+        geometry가 클릭 위치(QPointF)뿐이라 여기서 배치 rect·최종 이미지를 완성한다.
+
+        `kind`는 눌린 도구 버튼의 id이지 항상 PDF 주석 종류와 같지는 않다 — "하이라이트"는
+        드래그한 사각형을 실제 글자 경계에 스냅하고(document.words_in_rect, 라운드6),
+        "자유영역"은 별도 도구 버튼이지만 실제로는 스냅 없는 highlight 주석 하나로
+        저장된다(document.py의 ANNOTATION_TYPE_TO_KIND에 "freeform_highlight"라는 kind가
+        따로 없다 — 텍스트·이미지 구분 없이 쓰는 도구라 문서 위에서는 평범한 하이라이트와
+        구분할 이유가 없다는 판단, 목록·색·undo 전부 기존 하이라이트 경로를 그대로 탄다)."""
         document = self._viewer.document
         if document is None:
             return
         if kind == "stamp":
             self._place_stamp(document, page_index, geometry)  # type: ignore[arg-type]
             return
+        annotation_kind = kind
+        if kind == "highlight":
+            snapped = document.words_in_rect(page_index, geometry)  # type: ignore[arg-type]
+            if snapped is not None:
+                geometry = snapped
+        elif kind == "freeform_highlight":
+            annotation_kind = "highlight"  # 스냅 없이 드래그한 사각형 그대로 저장
         content = ""
         if kind == "freetext":
             text, ok = QInputDialog.getMultiLineText(self, "텍스트 상자", "내용:")
@@ -470,9 +489,9 @@ class AnnotateModeWidget(QWidget):
             if not ok:
                 return
             content = text
-        color = self._current_color if kind in COLOR_ADJUSTABLE_KINDS else None
+        color = self._current_color if annotation_kind in COLOR_ADJUSTABLE_KINDS else None
         command = AddAnnotationCommand(
-            document, page_index, kind, geometry, content, self._on_mutation, color
+            document, page_index, annotation_kind, geometry, content, self._on_mutation, color
         )
         self._undo_stack.push(command)
         # PRD §4-7 미세규칙 — 새로 만든 주석 자동 선택.
