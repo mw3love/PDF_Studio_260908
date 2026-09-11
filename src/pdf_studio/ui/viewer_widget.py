@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QGraphicsPathItem,
     QGraphicsPixmapItem,
     QGraphicsRectItem,
     QGraphicsScene,
+    QGraphicsTextItem,
     QGraphicsView,
 )
 
@@ -39,6 +41,7 @@ ANNOTATION_OVERLAY_STYLE: dict[str | None, tuple[QColor | None, QColor | None]] 
     "freetext": (QColor(255, 255, 255, 200), QColor(140, 140, 140)),
     "ink": (None, QColor(20, 20, 20)),
     "note": (QColor(255, 214, 89, 200), QColor(184, 138, 0)),
+    "arrow": (None, QColor(20, 20, 20)),
     None: (QColor(190, 190, 190, 90), QColor(140, 140, 140)),
 }
 
@@ -57,6 +60,29 @@ def _draw_preview_brush() -> QBrush:
 
 
 MIN_DRAG_SIZE_PT = 3.0  # 이보다 작은 드래그는 실수 클릭으로 보고 버린다
+SELECT_CLICK_TOLERANCE_PX = 4  # "선택" 도구 — 이보다 적게 움직이면 팬이 아니라 클릭으로 판정(뷰 좌표 px)
+HIT_TEST_MARGIN_PT = 4.0  # 캔버스 클릭으로 주석을 찾을 때 얇은 도형(밑줄·화살표 등)에 주는 여유
+
+
+def _arrow_path(head: QPointF, tail: QPointF) -> QPainterPath:
+    """head(화살촉 고정점) → tail(꼬리) 선 + head 쪽 화살촉(열린 V자)을 그리는 경로.
+    fitz의 PDF_ANNOT_LE_OPEN_ARROW와 같은 모양(§4-7 상호작용 재검토, 화살표 신규)."""
+    path = QPainterPath(tail)
+    path.lineTo(head)
+    dx, dy = head.x() - tail.x(), head.y() - tail.y()
+    length = math.hypot(dx, dy)
+    if length < 1e-6:
+        return path
+    angle = math.atan2(dy, dx)
+    head_len = 10.0
+    head_angle = math.radians(25)
+    for sign in (-1, 1):
+        wing_angle = angle + math.pi - sign * head_angle
+        wx = head.x() + head_len * math.cos(wing_angle)
+        wy = head.y() + head_len * math.sin(wing_angle)
+        path.moveTo(head)
+        path.lineTo(wx, wy)
+    return path
 
 
 class _PageSlot:
@@ -78,6 +104,38 @@ class _PageSlot:
         self.pixmap_item.setPixmap(pixmap or QPixmap())
 
 
+class _InlineTextItem(QGraphicsTextItem):
+    """텍스트상자(freetext) 클릭-즉시 인라인 편집용(§4-7 상호작용 재검토 — "메모"는
+    툴바에서 뺐지만 "문서 위에 바로 쓰는 텍스트"는 필요하다는 사용자 확정). 클릭한
+    자리에 자동확장 편집 상자로 뜨고, 포커스를 잃으면 커밋·Escape면 취소한다.
+
+    QGraphicsItem은 QObject가 아니라 시그널을 못 내므로 콜백 함수로 대신한다."""
+
+    def __init__(self, parent, commit_cb, cancel_cb):
+        super().__init__(parent)
+        self._commit_cb = commit_cb
+        self._cancel_cb = cancel_cb
+        self._done = False
+
+    def focusOutEvent(self, event) -> None:  # noqa: N802 — Qt 오버라이드 이름 규약
+        super().focusOutEvent(event)
+        self._finish()
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802 — Qt 오버라이드 이름 규약
+        if event.key() == Qt.Key.Key_Escape:
+            if not self._done:
+                self._done = True
+                self._cancel_cb()
+            return
+        super().keyPressEvent(event)
+
+    def _finish(self) -> None:
+        if self._done:
+            return
+        self._done = True
+        self._commit_cb(self.toPlainText())
+
+
 class PdfViewerWidget(QGraphicsView):
     """읽기 모드의 실제 문서 뷰 — 연속 스크롤 + 뷰포트 근처만 렌더(가상화), 줌은 view 변환.
 
@@ -96,6 +154,10 @@ class PdfViewerWidget(QGraphicsView):
     # 주석 도구(M4)로 그리기 제스처가 끝났을 때: (kind, page_index, geometry).
     # geometry 타입은 kind에 따라 다르다 — PdfDocument.add_annotation() 문서 참조.
     annotation_gesture_completed = Signal(str, int, object)
+    # "선택" 도구(draw_tool=None)로 캔버스를 (드래그 아니고) 클릭했을 때: (page_index,
+    # local_pos) — §4-7 상호작용 재검토(클릭=선택, Del=삭제)의 캔버스 쪽 진입점.
+    # AnnotateModeWidget이 이 지점과 겹치는 주석을 찾아 목록 패널 선택 상태로 반영한다.
+    annotation_clicked = Signal(int, QPointF)
 
     def __init__(self, parent=None, view_state_store: ViewStateStore | None = None):
         super().__init__(parent)
@@ -120,12 +182,17 @@ class PdfViewerWidget(QGraphicsView):
         self._highlight_items: list[QGraphicsRectItem | None] = []
         self._current_match_index = -1
 
-        self._annotation_items: list[QGraphicsRectItem | QGraphicsPathItem] = []
+        self._annotation_items: list[QGraphicsRectItem | QGraphicsPathItem | QGraphicsTextItem] = []
         self._draw_tool: str | None = None
         self._drag_page_index: int | None = None
         self._drag_start: QPointF | None = None
         self._drag_preview_item: QGraphicsRectItem | QGraphicsPathItem | None = None
         self._ink_points: list[QPointF] = []
+        # "선택" 도구(draw_tool=None) 클릭 판정용 — 드래그(팬)와 구분해야 하므로 press
+        # 시점의 뷰 좌표를 기억해뒀다가 release에서 이동 거리를 잰다.
+        self._select_press_pos = None
+        self._selection_item: QGraphicsRectItem | None = None
+        self._inline_edit_item: _InlineTextItem | None = None
 
         self.verticalScrollBar().valueChanged.connect(self._update_visible_pages)
         self.horizontalScrollBar().valueChanged.connect(self._update_visible_pages)
@@ -147,6 +214,7 @@ class PdfViewerWidget(QGraphicsView):
 
         self._scene.clear()
         self._slots = []
+        self._selection_item = None  # scene.clear()가 이전 선택 표시 아이템도 지웠다
         for layout in self._layouts:
             x_offset = (max_width - layout.width) / 2.0
             self._slots.append(_PageSlot(layout, self._scene, x_offset))
@@ -183,6 +251,7 @@ class PdfViewerWidget(QGraphicsView):
 
         self._scene.clear()
         self._slots = []
+        self._selection_item = None  # scene.clear()가 이전 선택 표시 아이템도 지웠다
         for layout in self._layouts:
             x_offset = (max_width - layout.width) / 2.0
             self._slots.append(_PageSlot(layout, self._scene, x_offset))
@@ -204,6 +273,7 @@ class PdfViewerWidget(QGraphicsView):
         self._scene.clear()
         self._slots = []
         self._layouts = []
+        self._selection_item = None  # scene.clear()가 이전 선택 표시 아이템도 지웠다
 
     def _save_state(self) -> None:
         if self._document is None:
@@ -391,7 +461,7 @@ class PdfViewerWidget(QGraphicsView):
         self.clear_annotation_overlays()
         if self._document is None:
             return
-        for page_index, rect, kind, strokes, color in self._document.iter_all_annotation_rects():
+        for page_index, rect, kind, strokes, color, content in self._document.iter_all_annotation_rects():
             if not (0 <= page_index < len(self._slots)):
                 continue
             fill, stroke = ANNOTATION_OVERLAY_STYLE.get(kind, ANNOTATION_OVERLAY_STYLE[None])
@@ -401,7 +471,12 @@ class PdfViewerWidget(QGraphicsView):
                 stroke = QColor.fromRgbF(color[0], color[1], color[2])
             background = self._slots[page_index].background
             item: QGraphicsRectItem | QGraphicsPathItem
-            if strokes:
+            if kind == "arrow" and strokes:
+                (hx, hy), (tx, ty) = strokes[0]
+                path = _arrow_path(QPointF(hx, hy), QPointF(tx, ty))
+                item = QGraphicsPathItem(path, background)
+                item.setPen(QPen(stroke, 2) if stroke is not None else QPen(Qt.PenStyle.NoPen))
+            elif strokes:
                 path = QPainterPath()
                 for stroke_points in strokes:
                     if not stroke_points:
@@ -417,12 +492,77 @@ class PdfViewerWidget(QGraphicsView):
                 item.setPen(QPen(stroke, 2) if stroke is not None else QPen(Qt.PenStyle.NoPen))
             item.setZValue(0.5)  # 검색 하이라이트(1.0)보다는 아래, 픽스맵보다는 위
             self._annotation_items.append(item)
+            if kind == "freetext" and content:
+                # §4-7 재검토(인라인 편집)로 추가 — 이전엔 박스만 그리고 실제 글자는
+                # 캔버스에 전혀 안 보였다(문서 참조: iter_all_annotation_rects의 content).
+                text_item = QGraphicsTextItem(content, background)
+                text_item.setDefaultTextColor(QColor(30, 30, 30))
+                text_item.setFont(QFont("", 12))
+                text_item.setPos(rect.topLeft())
+                text_item.setTextWidth(max(rect.width(), 10.0))
+                text_item.setZValue(0.6)
+                self._annotation_items.append(text_item)
 
     def clear_annotation_overlays(self) -> None:
         for item in self._annotation_items:
             if item.scene() is not None:
                 self._scene.removeItem(item)
         self._annotation_items = []
+
+    def is_editing_text(self) -> bool:
+        """텍스트상자 인라인 편집이 진행 중인가 — Del 단축키가 QGraphicsTextItem 안에서
+        글자를 지우는 대신 엉뚱한 주석을 삭제하지 않도록 AnnotateModeWidget.
+        has_selected_annotation()이 이걸로 삭제 커맨드를 잠근다(전역 QShortcut은 위젯
+        포커스 체인과 무관하게 발화하므로 Qt 기본 메커니즘만으론 못 막는다)."""
+        return self._inline_edit_item is not None
+
+    def set_selection_indicator(self, page_index: int | None, rect: QRectF | None) -> None:
+        """"선택" 도구로 고른 주석 표시(§4-7 상호작용 재검토 — 클릭=선택, Del=삭제).
+        AnnotateModeWidget이 목록 패널의 currentItemChanged에 맞춰 호출한다 — 캔버스
+        클릭·목록 클릭 어느 쪽으로 선택해도 이 하나의 경로로 표시가 갱신된다."""
+        if self._selection_item is not None and self._selection_item.scene() is not None:
+            self._scene.removeItem(self._selection_item)
+        self._selection_item = None
+        if page_index is None or rect is None or not (0 <= page_index < len(self._slots)):
+            return
+        background = self._slots[page_index].background
+        margin = 3.0
+        item = QGraphicsRectItem(rect.adjusted(-margin, -margin, margin, margin), background)
+        item.setPen(QPen(QColor(get_active_theme().accent), 2, Qt.PenStyle.DashLine))
+        item.setBrush(QBrush(Qt.BrushStyle.NoBrush))
+        item.setZValue(1.5)  # 검색 하이라이트(1.0)·주석 오버레이(0.5)보다 위 — 항상 보여야 함
+        self._selection_item = item
+
+    def begin_inline_freetext(self, page_index: int, point: QPointF, on_commit, on_cancel) -> None:
+        """텍스트상자(freetext) 클릭-즉시 인라인 편집 시작(§4-7 재검토) — point(페이지-
+        로컬 pt)에 자동확장 편집 상자를 띄운다. 포커스를 잃으면 on_commit(text, rect)를,
+        Escape면 on_cancel()을 부른다 — rect는 편집 종료 시점 실제 텍스트 크기로 만든
+        QRectF(페이지-로컬 pt, point가 좌상단)로, 호출자가 그대로 PDF 주석 생성에 쓴다."""
+        if not (0 <= page_index < len(self._slots)):
+            return
+        background = self._slots[page_index].background
+
+        def _finish(text: str, cancelled: bool) -> None:
+            item = self._inline_edit_item
+            self._inline_edit_item = None
+            width = max(item.boundingRect().width(), 10.0) if item is not None else 10.0
+            height = max(item.boundingRect().height(), 10.0) if item is not None else 10.0
+            if item is not None and item.scene() is not None:
+                self._scene.removeItem(item)
+            if cancelled:
+                on_cancel()
+            else:
+                on_commit(text, QRectF(point.x(), point.y(), width, height))
+
+        item = _InlineTextItem(
+            background, lambda text: _finish(text, False), lambda: _finish("", True)
+        )
+        item.setDefaultTextColor(QColor(30, 30, 30))
+        item.setFont(QFont("", 12))
+        item.setPos(point)
+        item.setTextInteractionFlags(Qt.TextInteractionFlag.TextEditorInteraction)
+        self._inline_edit_item = item
+        item.setFocus(Qt.FocusReason.MouseFocusReason)
 
     def set_draw_tool(self, tool: str | None) -> None:
         """None = 선택/팬(기본, PRD N7). 그 외에는 캔버스 드래그를 팬 대신 해당 주석
@@ -450,16 +590,26 @@ class PdfViewerWidget(QGraphicsView):
         self._ink_points = []
 
     def mousePressEvent(self, event) -> None:  # noqa: N802 — Qt 오버라이드 이름 규약
-        if self._draw_tool is None or self._document is None:
+        if self._draw_tool is None:
+            # "선택" 도구 — 팬(ScrollHandDrag)은 Qt 기본 처리에 맡기고, release에서
+            # 이동거리가 작으면 클릭으로 보고 annotation_clicked를 낸다(§4-7 재검토).
+            self._select_press_pos = event.pos()
+            super().mousePressEvent(event)
+            return
+        if self._document is None:
             super().mousePressEvent(event)
             return
         hit = self._page_at_scene_pos(self.mapToScene(event.pos()))
         if hit is None:
             return
         page_index, local_pos = hit
-        if self._draw_tool in ("note", "stamp"):
-            # 드래그 없이 클릭 한 번으로 배치(PRD §4-4 F3 "클릭 후 페이지에 배치") — 크기는
-            # AnnotateModeWidget이 기억해 둔 마지막 배치 크기로 이 점을 중심으로 계산한다.
+        if self._draw_tool in ("note", "stamp", "freetext"):
+            # 드래그 없이 클릭 한 번으로 배치 — note/stamp는 PRD §4-4 F3 "클릭 후 페이지에
+            # 배치"(크기는 AnnotateModeWidget이 기억해 둔 마지막 배치 크기), freetext는
+            # §4-7 재검토로 클릭한 자리에 자동확장 인라인 편집 상자가 뜬다(사용자 확정 —
+            # 드래그로 박스 크기를 먼저 정하지 않음). geometry는 셋 다 클릭 지점(QPointF) —
+            # AnnotateModeWidget._on_gesture_completed가 freetext는 begin_inline_freetext로
+            # 분기한다.
             self.annotation_gesture_completed.emit(self._draw_tool, page_index, local_pos)
             return
         self._drag_page_index = page_index
@@ -467,6 +617,11 @@ class PdfViewerWidget(QGraphicsView):
         background = self._slots[page_index].background
         if self._draw_tool == "ink":
             self._ink_points = [local_pos]
+            path_item = QGraphicsPathItem(background)
+            path_item.setPen(_draw_preview_pen())
+            self._drag_preview_item = path_item
+        elif self._draw_tool == "arrow":
+            # 머리(화살촉)는 클릭 지점에 고정 — 드래그로 꼬리(길이)만 정한다(§4-7 재검토).
             path_item = QGraphicsPathItem(background)
             path_item.setPen(_draw_preview_pen())
             self._drag_preview_item = path_item
@@ -490,10 +645,22 @@ class PdfViewerWidget(QGraphicsView):
             for point in self._ink_points[1:]:
                 path.lineTo(point)
             self._drag_preview_item.setPath(path)
+        elif self._draw_tool == "arrow":
+            self._drag_preview_item.setPath(_arrow_path(self._drag_start, local_pos))
         else:
             self._drag_preview_item.setRect(QRectF(self._drag_start, local_pos).normalized())
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802 — Qt 오버라이드 이름 규약
+        if self._draw_tool is None:
+            super().mouseReleaseEvent(event)
+            press_pos = self._select_press_pos
+            self._select_press_pos = None
+            if press_pos is not None and (event.pos() - press_pos).manhattanLength() <= SELECT_CLICK_TOLERANCE_PX:
+                hit = self._page_at_scene_pos(self.mapToScene(event.pos()))
+                if hit is not None:
+                    page_index, local_pos = hit
+                    self.annotation_clicked.emit(page_index, local_pos)
+            return
         if self._drag_page_index is None:
             super().mouseReleaseEvent(event)
             return
@@ -504,6 +671,16 @@ class PdfViewerWidget(QGraphicsView):
             self._cancel_drag()
             if len(points) >= 2:
                 self.annotation_gesture_completed.emit("ink", page_index, [points])
+        elif self._draw_tool == "arrow":
+            head = self._drag_start
+            background = self._slots[page_index].background
+            origin = background.pos()
+            scene_pos = self.mapToScene(event.pos())
+            tail = QPointF(scene_pos.x() - origin.x(), scene_pos.y() - origin.y())
+            self._cancel_drag()
+            length = (tail - head).manhattanLength()
+            if length >= MIN_DRAG_SIZE_PT:
+                self.annotation_gesture_completed.emit("arrow", page_index, (head, tail))
         else:
             background = self._slots[page_index].background
             origin = background.pos()

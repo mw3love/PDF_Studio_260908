@@ -33,7 +33,7 @@ from . import icons as icon_assets
 from .page_list_widget import PageListWidget
 from .search_bar import SearchBar
 from .theme import Theme, get_active_theme
-from .viewer_widget import PdfViewerWidget
+from .viewer_widget import HIT_TEST_MARGIN_PT, PdfViewerWidget
 
 # 공통 색 스트립(M5 CLAUDE.md 결정) — 밑줄·취소선·도형·잉크·스탬프(잉크 치환)가 공유한다.
 # None(기본)은 "그 kind의 원래 기본색을 쓴다"는 뜻 — 스탬프에선 "추출된 원색(보통 검정)
@@ -136,13 +136,18 @@ ANNOTATE_TOOLS: list[tuple[str | None, str, str]] = [
     # "텍스트·이미지 구분 없이 쓴다"는 사용자 확인(2026-09-10)에 맞춘 별도 도구.
     ("freeform_highlight", "자유영역", "annotate.tool.freeform_highlight"),
     ("shape", "사각형", "annotate.tool.shape"),
+    # 화살표(신규, §4-7 상호작용 재검토) — 사각형 바로 다음(사용자 확정, 실사용 빈도 축).
+    ("arrow", "화살표", "annotate.tool.arrow"),
     ("underline", "밑줄", "annotate.tool.underline"),
     ("strikeout", "취소선", "annotate.tool.strikeout"),
     # 표시 라벨만 "펜"으로 바꿈(사용자 피드백, 2026-09-09) — kind="ink" 내부 식별자는
     # PDF 표준 주석 타입 이름(Ink)과 그대로 맞춰 안 건드림.
     ("ink", "펜", "annotate.tool.ink"),
     ("freetext", "텍스트 상자", "annotate.tool.freetext"),
-    ("note", "메모", "annotate.tool.note"),
+    # "메모"(팝업 아이콘형) 버튼은 여기서 삭제(§4-7 상호작용 재검토, 사용자 확정 —
+    # "일단 필요없음"). kind="note"는 하위호환으로만 유지: 기존 문서에 이미 있는 note
+    # 주석은 document.py의 list_annotations()/iter_all_annotation_rects()가 계속
+    # 읽고·그리고, 목록 패널·Del 삭제도 그대로 된다 — 이 툴바에서 새로 만드는 UI만 없앤다.
     ("stamp", "스탬프", "annotate.tool.stamp"),
 ]
 
@@ -232,11 +237,15 @@ class AnnotateModeWidget(QWidget):
         self.panel.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.panel.customContextMenuRequested.connect(self._on_panel_context_menu)
         self.panel.itemClicked.connect(self._on_item_clicked)
+        # 목록 선택 상태가 바뀔 때마다(목록 클릭이든 캔버스 클릭이든) 캔버스의 선택 표시를
+        # 한 경로로 맞춘다(§4-7 재검토 — 클릭=선택, Del=삭제).
+        self.panel.currentItemChanged.connect(self._on_panel_selection_changed)
         layout.addWidget(self.panel, 1)
 
         viewer.document_opened.connect(lambda _c: self._refresh_list())
         viewer.document_changed.connect(lambda _c: self._refresh_list())
         viewer.annotation_gesture_completed.connect(self._on_gesture_completed)
+        viewer.annotation_clicked.connect(self._on_canvas_clicked)
 
         self._refresh_stamp_menu()
 
@@ -472,6 +481,44 @@ class AnnotateModeWidget(QWidget):
         entry: AnnotationEntry = item.data(Qt.ItemDataRole.UserRole)
         self._viewer.reveal_rect(entry.page_index, entry.rect)
 
+    def _on_canvas_clicked(self, page_index: int, point: QPointF) -> None:
+        """"선택" 도구로 캔버스를 클릭했을 때(PdfViewerWidget.annotation_clicked, §4-7
+        재검토 — 클릭=선택, Del=삭제). 겹치는 주석이 있으면 목록 패널의 현재 항목으로
+        만든다(=선택) — 캔버스 표시는 currentItemChanged 핸들러가 따라간다. 빈 곳을
+        클릭하면 선택을 해제한다."""
+        document = self._viewer.document
+        if document is None:
+            return
+        annotation_id = self._hit_test_annotation(document, page_index, point)
+        if annotation_id is None:
+            self.panel.setCurrentItem(None)
+            return
+        self._select_in_list(page_index, annotation_id)
+
+    def _hit_test_annotation(self, document, page_index: int, point: QPointF) -> str | None:
+        """point(페이지-로컬 pt)와 겹치는 주석 중 마지막(=가장 나중에 추가돼 화면
+        최상단으로 간주) 것의 annotation_id. 밑줄·취소선·펜·화살표는 원래 rect가 선처럼
+        얇아 클릭이 잘 안 맞으므로 HIT_TEST_MARGIN_PT만큼 여유를 준다."""
+        margin = HIT_TEST_MARGIN_PT
+        candidates = [
+            entry
+            for entry in document.list_annotations()
+            if entry.page_index == page_index
+            and entry.rect.adjusted(-margin, -margin, margin, margin).contains(point)
+        ]
+        if not candidates:
+            return None
+        return candidates[-1].annotation_id
+
+    def _on_panel_selection_changed(
+        self, current: QListWidgetItem | None, _previous: QListWidgetItem | None
+    ) -> None:
+        if current is None:
+            self._viewer.set_selection_indicator(None, None)
+            return
+        entry: AnnotationEntry = current.data(Qt.ItemDataRole.UserRole)
+        self._viewer.set_selection_indicator(entry.page_index, entry.rect)
+
     def _on_panel_context_menu(self, pos) -> None:
         item = self.panel.itemAt(pos)
         if item is None:
@@ -486,6 +533,10 @@ class AnnotateModeWidget(QWidget):
     # ---- 커맨드 콜백이 호출하는 실제 동작 ----
 
     def has_selected_annotation(self) -> bool:
+        # 텍스트상자 인라인 편집 중엔 Del 키가 편집 중인 글자가 아니라 이전에 목록에서
+        # 선택돼 있던 다른 주석을 지우면 안 되므로 이 기간엔 삭제 커맨드를 잠근다.
+        if self._viewer.is_editing_text():
+            return False
         return self.panel.currentItem() is not None
 
     def delete_selected(self) -> None:
@@ -508,46 +559,70 @@ class AnnotateModeWidget(QWidget):
 
     def _on_gesture_completed(self, kind: str, page_index: int, geometry: object) -> None:
         """캔버스 드래그/클릭 제스처가 끝났을 때(PdfViewerWidget.annotation_gesture_completed).
-        freetext·메모는 내용을 먼저 물어본다 — 취소하면 아무것도 만들지 않는다. 스탬프는
-        geometry가 클릭 위치(QPointF)뿐이라 여기서 배치 rect·최종 이미지를 완성한다.
+        스탬프는 geometry가 클릭 위치(QPointF)뿐이라 여기서 배치 rect·최종 이미지를
+        완성한다. freetext는 geometry가 클릭 위치(QPointF)이고, 인라인 편집(캔버스 위
+        자동확장 입력 상자, §4-7 재검토)이 끝난 뒤에야 실제 주석이 만들어지므로 별도
+        경로(_begin_inline_freetext)로 넘긴다 — 이 메서드에서 바로 AddAnnotationCommand를
+        만들지 않는다. "메모"(팝업형)는 §4-7 재검토로 툴바에서 빠져 이 분기에 없다(kind는
+        하위호환으로만 남음, document.py 참조).
 
-        `kind`는 눌린 도구 버튼의 id이지 항상 PDF 주석 종류와 같지는 않다 — "하이라이트"는
-        드래그한 사각형을 실제 글자 경계에 스냅하고(document.words_in_rect, 라운드6),
-        "자유영역"은 별도 도구 버튼이지만 실제로는 스냅 없는 highlight 주석 하나로
-        저장된다(document.py의 ANNOTATION_TYPE_TO_KIND에 "freeform_highlight"라는 kind가
-        따로 없다 — 텍스트·이미지 구분 없이 쓰는 도구라 문서 위에서는 평범한 하이라이트와
-        구분할 이유가 없다는 판단, 목록·색·undo 전부 기존 하이라이트 경로를 그대로 탄다)."""
+        `kind`는 눌린 도구 버튼의 id이지 항상 PDF 주석 종류와 같지는 않다 — "하이라이트"·
+        "밑줄"·"취소선"은 드래그한 사각형을 실제 글자 경계에 스냅하고(document.words_in_rect,
+        라운드6·§4-7 재검토), "자유영역"은 별도 도구 버튼이지만 실제로는 스냅 없는
+        highlight 주석 하나로 저장된다(document.py의 ANNOTATION_TYPE_TO_KIND에
+        "freeform_highlight"라는 kind가 따로 없다 — 텍스트·이미지 구분 없이 쓰는 도구라
+        문서 위에서는 평범한 하이라이트와 구분할 이유가 없다는 판단, 목록·색·undo 전부
+        기존 하이라이트 경로를 그대로 탄다)."""
         document = self._viewer.document
         if document is None:
             return
         if kind == "stamp":
             self._place_stamp(document, page_index, geometry)  # type: ignore[arg-type]
             return
+        if kind == "freetext":
+            self._begin_inline_freetext(document, page_index, geometry)  # type: ignore[arg-type]
+            return
         annotation_kind = kind
-        if kind == "highlight":
+        if kind in ("highlight", "underline", "strikeout"):
             snapped = document.words_in_rect(page_index, geometry)  # type: ignore[arg-type]
             if snapped is not None:
                 geometry = snapped
         elif kind == "freeform_highlight":
             annotation_kind = "highlight"  # 스냅 없이 드래그한 사각형 그대로 저장
-        content = ""
-        if kind == "freetext":
-            text, ok = QInputDialog.getMultiLineText(self, "텍스트 상자", "내용:")
-            if not ok:
-                return
-            content = text
-        elif kind == "note":
-            text, ok = QInputDialog.getMultiLineText(self, "메모", "내용:")
-            if not ok:
-                return
-            content = text
         color = self._current_color if annotation_kind in COLOR_ADJUSTABLE_KINDS else None
+        self._push_annotation(document, page_index, annotation_kind, geometry, "", color)
+
+    def _push_annotation(
+        self,
+        document,
+        page_index: int,
+        annotation_kind: str,
+        geometry: object,
+        content: str,
+        color: tuple[float, float, float] | None,
+    ) -> None:
         command = AddAnnotationCommand(
             document, page_index, annotation_kind, geometry, content, self._on_mutation, color
         )
         self._undo_stack.push(command)
         # PRD §4-7 미세규칙 — 새로 만든 주석 자동 선택.
         self._select_in_list(page_index, command.annotation_id)
+
+    def _begin_inline_freetext(self, document, page_index: int, point: QPointF) -> None:
+        """§4-7 재검토 — "텍스트 상자"를 QInputDialog 모달 대신 캔버스 위 인라인 편집으로
+        바꿈(사용자 확정). 편집이 끝나야 실제 주석이 생기므로 여기선 뷰어에 편집 상자만
+        띄우고, 커밋 콜백에서 실제로 AddAnnotationCommand를 만든다. 빈 텍스트로 편집을
+        마치면(포커스 아웃) 기존 QInputDialog 취소와 같게 아무 것도 만들지 않는다."""
+
+        def on_commit(text: str, rect: QRectF) -> None:
+            if not text.strip():
+                return
+            self._push_annotation(document, page_index, "freetext", rect, text, None)
+
+        def on_cancel() -> None:
+            return
+
+        self._viewer.begin_inline_freetext(page_index, point, on_commit, on_cancel)
 
     def _place_stamp(self, document, page_index: int, click_point: QPointF) -> None:
         if self._selected_asset is None:

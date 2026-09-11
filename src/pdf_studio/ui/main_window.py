@@ -304,8 +304,10 @@ class MainWindow(QMainWindow):
             ("strikeout", "취소선 도구", "annotate.tool.strikeout"),
             ("ink", "잉크 도구", "annotate.tool.ink"),
             ("shape", "도형 도구", "annotate.tool.shape"),
+            ("arrow", "화살표 도구", "annotate.tool.arrow"),
             ("freetext", "텍스트 상자 도구", "annotate.tool.freetext"),
-            ("note", "메모 도구", "annotate.tool.note"),
+            # "메모 도구" 커맨드는 §4-7 상호작용 재검토로 삭제(사용자 확정 — 새로 만드는
+            # 경로 자체를 없앰). note kind는 document.py에서 읽기·목록·삭제만 하위호환.
             ("stamp", "스탬프 도구", "annotate.tool.stamp"),
         ]:
             self.registry.register(

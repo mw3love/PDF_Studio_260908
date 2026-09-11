@@ -50,6 +50,13 @@ _ICON_BODIES: dict[str, str] = {
         # 기본색도 빨강으로 맞춤). on/off 상태 구분 없이 항상 같은 빨강을 쓴다(get_icon).
         '<rect x="4" y="5" width="16" height="14" rx="2" fill="none" stroke="{r}" stroke-width="1.8"/>'
     ),
+    "arrow": (
+        # 대각선 + 열린 화살촉(§4-7 상호작용 재검토, 화살표 신규 — 2026-09-10). 실제
+        # 주석의 fitz PDF_ANNOT_LE_OPEN_ARROW 모양과 맞춰 채움 없는 V자로 그린다.
+        '<path d="M5 19L18 6" stroke="{c}" stroke-width="1.8" stroke-linecap="round"/>'
+        '<path d="M9.5 6H18V14.5" fill="none" stroke="{c}" stroke-width="1.8" '
+        'stroke-linecap="round" stroke-linejoin="round"/>'
+    ),
     "underline": (
         # 실제 글자(가)에 밑줄을 그어 보여준다(2026-09-10 요청, 참고 이미지 반영).
         '<text x="3.5" y="17.5" font-family="\'Noto Sans KR\',sans-serif" font-size="15" '

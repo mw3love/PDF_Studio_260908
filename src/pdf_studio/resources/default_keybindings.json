@@ -18,5 +18,6 @@
   "search.open": "Ctrl+F",
   "search.next": "F3",
   "search.previous": "Shift+F3",
-  "search.close": "Escape"
+  "search.close": "Escape",
+  "annotate.delete": "Del"
 }

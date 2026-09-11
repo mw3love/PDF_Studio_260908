@@ -43,6 +43,7 @@ ANNOTATION_TYPE_TO_KIND = {
     "Square": "shape",
     "FreeText": "freetext",
     "Text": "note",
+    "Line": "arrow",
 }
 
 ANNOTATION_KIND_LABELS = {
@@ -54,6 +55,7 @@ ANNOTATION_KIND_LABELS = {
     "freetext": "텍스트 상자",
     "note": "메모",
     "stamp": "스탬프",
+    "arrow": "화살표",
 }
 
 # 주석 기본색(0~1 RGB, fitz 관례). 코랄(#da7756)은 크롬 강조색이라 문서 위에 그려지는
@@ -66,12 +68,15 @@ _STRIKEOUT_COLOR = (0.9, 0.2, 0.2)
 # 어긋나지 않게 맞춤.
 _SHAPE_COLOR = (0.839, 0.271, 0.271)  # #d64545 — 사각형 테두리 전용
 _INK_COLOR = (0.05, 0.05, 0.05)
+# 화살표(신규, §4-7 상호작용 재검토 라운드10) — 펜과 같은 "선"류 도구라 기본색도 동일하게
+# 검정으로 맞춤.
+_ARROW_COLOR = _INK_COLOR
 
 # 사용자가 색을 고를 수 있는 종류(M5 — CLAUDE.md "공통 색 스트립" 결정). 하이라이트는
 # 관례상 노란색 고정이 자연스러워 빠졌다(바꾸고 싶다는 요구가 없었음). 각 주석은 생성
 # 시점에 고른 색을 그 자신의 PDF 객체에 개별로 저장한다(fitz의 본래 동작 그대로) —
 # "팔레트"는 그 선택을 위한 공통 UI일 뿐 전역 설정이 아니다.
-COLOR_ADJUSTABLE_KINDS = {"underline", "strikeout", "shape", "ink", "stamp"}
+COLOR_ADJUSTABLE_KINDS = {"underline", "strikeout", "shape", "ink", "stamp", "arrow"}
 _DEFAULT_COLOR_BY_KIND = {
     "underline": _UNDERLINE_COLOR,
     "strikeout": _STRIKEOUT_COLOR,
@@ -110,7 +115,7 @@ class AnnotationEntry:
     kind: str  # ANNOTATION_TYPE_TO_KIND의 값 중 하나, 또는 "stamp"
     content: str
     rect: QRectF  # 페이지-로컬 pt, 오버레이 그리기·점프용(모든 kind 공통)
-    geometry: object  # QRectF(highlight/underline/strikeout/shape/freetext) | list[list[QPointF]](ink) | QPointF(note) | tuple[QRectF, bytes](stamp — rect, 배치된 최종 PNG 바이트)
+    geometry: object  # QRectF(highlight/underline/strikeout/shape/freetext) | list[list[QPointF]](ink) | QPointF(note) | tuple[QPointF, QPointF](arrow — head, tail) | tuple[QRectF, bytes](stamp — rect, 배치된 최종 PNG 바이트)
     color: tuple[float, float, float] | None = None  # COLOR_ADJUSTABLE_KINDS만 값이 있음(M5)
 
 
@@ -626,8 +631,9 @@ class PdfDocument:
 
         geometry 타입은 kind에 달렸다 — highlight/underline/strikeout/shape/freetext는
         QRectF(페이지-로컬 pt), ink는 list[list[QPointF]](스트로크 목록), note는
-        QPointF(아이콘이 놓일 위치), stamp는 tuple[QRectF, bytes](배치 rect, 최종 합성
-        PNG 바이트 — 색 치환·회전·투명도는 호출자가 이미 다 입힌 뒤 넘긴다). color는
+        QPointF(아이콘이 놓일 위치), arrow는 tuple[QPointF, QPointF](head, tail — head가
+        화살촉 위치), stamp는 tuple[QRectF, bytes](배치 rect, 최종 합성 PNG 바이트 —
+        색 치환·회전·투명도는 호출자가 이미 다 입힌 뒤 넘긴다). color는
         COLOR_ADJUSTABLE_KINDS에서만 의미 있고 None이면 그 kind의 기본색을 쓴다(M5).
         list_annotations()가 돌려주는 AnnotationEntry.geometry를 그대로 다시 넘기면
         삭제된 주석을 복원할 수 있다(DeleteAnnotationCommand.undo)."""
@@ -653,6 +659,17 @@ class PdfDocument:
             strokes = [[(p.x(), p.y()) for p in stroke] for stroke in geometry]  # type: ignore[union-attr]
             annot = page.add_ink_annot(strokes)
             annot.set_colors(stroke=color or _INK_COLOR)
+            annot.set_border(width=2)
+        elif kind == "arrow":
+            # geometry = (head, tail) — head가 클릭으로 고정한 화살촉 위치(§4-7 상호작용
+            # 재검토: "클릭한 지점이 머리(고정), 뗄 때까지 길이 조정"). fitz의
+            # add_line_annot(p1, p2) + set_line_ends(p1측, p2측)이므로 p1=head에
+            # OPEN_ARROW를 준다. 캡션은 없음(사용자 확정 — 필요하면 기존 텍스트상자
+            # 도구를 옆에 따로 씀).
+            head, tail = geometry  # type: ignore[misc]
+            annot = page.add_line_annot((head.x(), head.y()), (tail.x(), tail.y()))
+            annot.set_line_ends(fitz.PDF_ANNOT_LE_OPEN_ARROW, fitz.PDF_ANNOT_LE_NONE)
+            annot.set_colors(stroke=color or _ARROW_COLOR)
             annot.set_border(width=2)
         elif kind == "stamp":
             rect_obj, image_bytes = geometry  # type: ignore[misc]
@@ -737,6 +754,10 @@ class PdfDocument:
                 elif kind == "note":
                     content = content_raw
                     geometry = QPointF(r.x0, r.y0)
+                elif kind == "arrow":
+                    content = content_raw
+                    (hx, hy), (tx, ty) = annot.vertices
+                    geometry = (QPointF(hx, hy), QPointF(tx, ty))
                 else:
                     content = content_raw
                     geometry = QRectF(rect)
@@ -747,18 +768,30 @@ class PdfDocument:
 
     def iter_all_annotation_rects(
         self,
-    ) -> list[tuple[int, QRectF, str | None, list | None, tuple[float, float, float] | None]]:
+    ) -> list[tuple[int, QRectF, str | None, list | None, tuple[float, float, float] | None, str]]:
         """오버레이 렌더 전용 — 페이지의 모든 주석을 (페이지 인덱스, rect, kind|None,
-        strokes|None, color|None)으로 돌려준다. kind가 None이면 이 앱이 만들지 않은
-        타입(예: 다른 뷰어에서 이미 있던 주석)이라는 뜻 — 그래도 안 그리면 "열었더니
+        strokes|None, color|None, content)으로 돌려준다. kind가 None이면 이 앱이 만들지
+        않은 타입(예: 다른 뷰어에서 이미 있던 주석)이라는 뜻 — 그래도 안 그리면 "열었더니
         주석이 사라짐"이 되므로 회색 등 일반 스타일로라도 그린다(list_annotations()와의
         의도적 비대칭). strokes는 kind=="ink"일 때만 값이 있다(list[list[tuple[float,
         float]]], 페이지-로컬 pt). color는 COLOR_ADJUSTABLE_KINDS일 때 그 주석이 실제로
         저장한 색(M5) — 오버레이가 고정 스타일이 아니라 이 색으로 그려야 "선택한 색과
         화면이 다르게 보임" 불일치가 안 생긴다. 스탬프는 실제 그림이 이미 페이지 콘텐츠에
         구워져 있어(픽스맵에 그대로 나옴) 여기서 제외한다 — 포함하면 숨김 처리된 식별용
-        사각형 주석이 kind=None 대체 스타일(회색 박스)로 그림 위에 덧그려진다."""
-        results: list[tuple[int, QRectF, str | None, list | None, tuple[float, float, float] | None]] = []
+        사각형 주석이 kind=None 대체 스타일(회색 박스)로 그림 위에 덧그려진다.
+
+        arrow도 strokes에 실어 보낸다 — [[head, tail]] 형태(ink와 같은 중첩 리스트 모양)로
+        만들어 뷰어가 "strokes가 있으면 경로로 그린다"는 기존 분기를 그대로 타되, kind로
+        구분해 화살촉을 추가로 그린다(viewer_widget.py render_annotations 참조).
+
+        content는 freetext 인라인 편집(§4-7 재검토)이 생기며 함께 추가함 — 이전엔 이
+        메서드가 content를 안 돌려줘 freetext 오버레이가 빈 박스로만 그려졌다(뷰어에
+        QGraphicsTextItem 렌더 자체가 없었음). 인라인 편집 중엔 글자가 보이다가 커밋
+        직후(오버레이 재렌더) 안 보이게 사라지는 회귀를 막기 위해 여기서부터 실어 보낸다.
+        다른 kind는 빈 문자열("")로 채운다(뷰어가 freetext에서만 사용)."""
+        results: list[
+            tuple[int, QRectF, str | None, list | None, tuple[float, float, float] | None, str]
+        ] = []
         for page_index in range(self.page_count):
             for annot in self._doc[page_index].annots():
                 if annot.info.get("content") == _STAMP_MARKER:
@@ -766,13 +799,19 @@ class PdfDocument:
                 r = annot.rect
                 rect = QRectF(r.x0, r.y0, r.width, r.height)
                 kind = ANNOTATION_TYPE_TO_KIND.get(annot.type[1])
-                strokes = annot.vertices if kind == "ink" else None
+                if kind == "ink":
+                    strokes = annot.vertices
+                elif kind == "arrow":
+                    strokes = [annot.vertices]
+                else:
+                    strokes = None
                 color: tuple[float, float, float] | None = None
                 if kind in COLOR_ADJUSTABLE_KINDS:
                     stroke = annot.colors.get("stroke")
                     if stroke:
                         color = tuple(stroke)
-                results.append((page_index, rect, kind, strokes, color))
+                content = annot.info.get("content", "") if kind == "freetext" else ""
+                results.append((page_index, rect, kind, strokes, color, content))
         return results
 
     # ---- 저장 (M4, PRD §9 완료 기준: "저장·재열람 일치") ----
