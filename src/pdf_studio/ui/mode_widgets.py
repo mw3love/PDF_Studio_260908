@@ -169,6 +169,28 @@ def _tool_icon(tool_id: str | None, theme: Theme) -> QIcon:
     )
 
 
+def _build_panel_header(title: str, on_collapse, parent: QWidget) -> QWidget:
+    """사이드 패널 헤더 한 줄(제목 + 접기 아이콘) — §3-1 라운드11 베이크오프 B2.
+    AnnotateModeWidget·ComposeModeWidget이 공유하는 헤더 모양이라 여기 하나로 뺀다."""
+    header = QWidget(parent)
+    row = QHBoxLayout(header)
+    row.setContentsMargins(0, 0, 0, 0)
+    row.setSpacing(4)
+    label = QLabel(title, header)
+    label.setObjectName("panelHeader")  # 색은 theme.build_stylesheet가 입힌다(라운드6)
+    label.setStyleSheet("font-weight: 600; font-size: 11px;")
+    row.addWidget(label)
+    row.addStretch()
+    collapse_button = QToolButton(header)
+    collapse_button.setText("❮")
+    collapse_button.setToolTip("패널 접기")
+    collapse_button.setAutoRaise(True)
+    collapse_button.setFixedSize(18, 18)
+    collapse_button.clicked.connect(on_collapse)
+    row.addWidget(collapse_button)
+    return header
+
+
 class AnnotateModeWidget(QWidget):
     """주석 관련 위젯 모음 — 도구 상태·주석 생성 로직을 소유(§4-7 F6, M4).
 
@@ -184,6 +206,13 @@ class AnnotateModeWidget(QWidget):
     여닫을 때 도구를 걸고/떼던 메서드)는 삭제했다."""
 
     action_failed = Signal(str)  # 스탬프를 안 고르고 찍으려 함 등 — MainWindow가 상태바로 보여줌
+    # 패널 헤더 안 접기 아이콘(§3-1 라운드11 베이크오프 B2) — 레일 버튼 재클릭과 동일한
+    # "닫기" 동작을 패널 안에서 바로 하게 해준다. MainWindow가 이 신호를
+    # `_switch_mode(0)`에 연결한다.
+    collapse_requested = Signal()
+
+    NORMAL_ICON_SIZE = 28
+    COMPACT_ICON_SIZE = 18  # 도구줄 축소 토글(라운드11 베이크오프 A3)이 전환하는 크기
 
     def __init__(
         self,
@@ -228,10 +257,7 @@ class AnnotateModeWidget(QWidget):
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(4)
 
-        list_header = QLabel("주석 목록", self)
-        list_header.setObjectName("panelHeader")  # 색은 theme.build_stylesheet가 입힌다(라운드6)
-        list_header.setStyleSheet("font-weight: 600; font-size: 11px;")
-        layout.addWidget(list_header)
+        layout.addWidget(_build_panel_header("주석 목록", self.collapse_requested.emit, self))
 
         self.panel = QListWidget(self)
         self.panel.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -270,7 +296,7 @@ class AnnotateModeWidget(QWidget):
             # 캡션을 없애고(아이콘 전용) 그만큼 아이콘을 확 키운다 — 이름은 툴팁으로.
             button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
             button.setToolTip(label)
-            button.setIconSize(QSize(28, 28))
+            button.setIconSize(QSize(self.NORMAL_ICON_SIZE, self.NORMAL_ICON_SIZE))
             button.setIcon(_tool_icon(tool_id, theme))
             button.setCheckable(True)
             # 위젯이 동작을 직접 박지 않고 레지스트리만 거친다 — mode rail과 같은 원칙.
@@ -279,7 +305,25 @@ class AnnotateModeWidget(QWidget):
             self._tool_buttons[tool_id] = button
             bar_layout.addWidget(button)
         self._tool_buttons[None].setChecked(True)
+
+        # 도구 줄 축소 토글(§3-1 라운드11 베이크오프 A3, 사용자 확정) — 아무 도구도 안
+        # 숨기고 아이콘 크기만 줄여 더 좁은 자리에 10개를 그대로 담는다. XChange의
+        # 리본 축소 버튼처럼 도구 줄 오른쪽 끝에 항상 있는 아이콘 하나로 토글.
+        bar_layout.addStretch()
+        self._compact_button = QToolButton(bar)
+        self._compact_button.setText("⤢")
+        self._compact_button.setToolTip("도구 아이콘 촘촘하게")
+        self._compact_button.setCheckable(True)
+        self._compact_button.setAutoRaise(True)
+        self._compact_button.clicked.connect(self._toggle_compact_icons)
+        bar_layout.addWidget(self._compact_button)
         return bar
+
+    def _toggle_compact_icons(self, checked: bool) -> None:
+        size = self.COMPACT_ICON_SIZE if checked else self.NORMAL_ICON_SIZE
+        for button in self._tool_buttons.values():
+            button.setIconSize(QSize(size, size))
+        self._compact_button.setText("⤡" if checked else "⤢")
 
     def refresh_icons(self, theme: Theme) -> None:
         """테마가 바뀔 때(MainWindow._apply_theme) 도구 아이콘을 새 색으로 다시 그린다 —
@@ -683,6 +727,7 @@ class ComposeModeWidget(QWidget):
     THUMBNAIL_MAX_HEIGHT = 1200  # 아이콘 박스 높이 상한 — 가로만 폭에 맞춰 줄고 세로는 비율대로
 
     action_failed = Signal(str)  # 삽입 실패(암호/손상 PDF 등)·삭제 가드 등 — MainWindow가 상태바로 보여줌
+    collapse_requested = Signal()  # 패널 헤더 안 접기 아이콘(§3-1 라운드11 베이크오프 B2)
 
     def __init__(
         self,
@@ -699,7 +744,9 @@ class ComposeModeWidget(QWidget):
         self._focused_index = 0
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(4)
+        layout.addWidget(_build_panel_header("구성", self.collapse_requested.emit, self))
 
         self.page_list = PageListWidget(self)
         self.page_list.setViewMode(QListWidget.ViewMode.IconMode)

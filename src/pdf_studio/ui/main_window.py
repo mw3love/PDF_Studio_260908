@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QCloseEvent, QUndoCommand, QUndoStack
 from PySide6.QtWidgets import (
     QApplication,
@@ -58,6 +58,40 @@ class _GlobalSearchEntry(QLineEdit):
         self.clearFocus()
 
 
+class _PanelSplitter(QSplitter):
+    """패널·캔버스 경계에 항상 있는 접기 손잡이(§3-1 라운드11, 베이크오프 B1 — 사용자가
+    B2(패널 헤더 안 아이콘)에 더해 "B1처럼 경계에도 버튼을" 요청해 둘 다 구현하게 됨).
+
+    QSplitter의 핸들을 `.hide()`로 지우면(패널 위젯을 hide()했을 때의 기본 동작) 이
+    손잡이 버튼도 같이 사라져 "닫힌 상태에서 다시 여는" 용도를 못 한다 — 그래서 패널을
+    닫을 때도 위젯 자체는 계속 보이는 상태로 두고 `setSizes([0, ...])`로 폭만 0으로
+    줄인다(MainWindow._set_panel_collapsed 참조). 이 방식이라야 핸들이 항상 남는다."""
+
+    toggle_requested = Signal()
+
+    def createHandle(self):  # noqa: N802 — Qt 오버라이드 이름 규약
+        handle = super().createHandle()
+        button = QToolButton(handle)
+        button.setObjectName("panelCollapseHandle")  # 색은 theme.build_stylesheet가 입힌다(라운드11)
+        button.setText("❮")
+        button.setFixedSize(14, 26)
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        button.setToolTip("패널 접기/펼치기")
+        button.clicked.connect(self.toggle_requested.emit)
+        layout = QVBoxLayout(handle)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addStretch()
+        layout.addWidget(button, alignment=Qt.AlignmentFlag.AlignHCenter)
+        layout.addStretch()
+        self._handle_button = button
+        return handle
+
+    def set_collapsed_arrow(self, collapsed: bool) -> None:
+        button = getattr(self, "_handle_button", None)
+        if button is not None:
+            button.setText("❯" if collapsed else "❮")
+
+
 class _IncrementDemoCounter(QUndoCommand):
     """M0 완료 기준(팔레트에서 더미 명령 실행) + undo 스택 연결을 함께 보이는 최소 예."""
 
@@ -82,6 +116,8 @@ class MainWindow(QMainWindow):
 
         self.demo_counter = 0
         self._active_mode = 0  # 0=읽기(패널 없음) 1=주석 2=구성 — 라운드4 레일 토글 상태
+        self._last_panel_mode = 1  # 스플리터 손잡이(B1)로 다시 열 때 되돌아갈 모드(라운드11)
+        self._last_panel_width = 260  # 패널을 접었다 펼 때 되돌릴 폭(라운드11)
         self.undo_stack = QUndoStack(self)
         self.registry = CommandRegistry(self.undo_stack)
 
@@ -404,7 +440,10 @@ class MainWindow(QMainWindow):
         # 바꾸고 사이드 패널만 연다. 세 모드 전부 캔버스는 read_view(뷰어) 하나로
         # 고정 — 주석·구성은 side_panel_stack의 내용만 바뀐다. 리스트 폭은 §3-3이
         # 명시한 대로 QSplitter로 가변.
-        self._splitter = QSplitter(Qt.Orientation.Horizontal, central)
+        # 라운드11(베이크오프 B1) — 패널·캔버스 경계에 항상 있는 접기 손잡이가 필요해
+        # 평범한 QSplitter 대신 _PanelSplitter를 쓴다.
+        self._splitter = _PanelSplitter(Qt.Orientation.Horizontal, central)
+        self._splitter.toggle_requested.connect(self._on_splitter_handle_clicked)
 
         self.side_panel_stack = QStackedWidget(self._splitter)
         self.side_panel_stack.setObjectName("sidePanel")  # 색은 theme.build_stylesheet가 입힌다
@@ -419,11 +458,17 @@ class MainWindow(QMainWindow):
 
         self.annotate_view = AnnotateModeWidget(self.registry, self.undo_stack, self.read_view.viewer)
         self.annotate_view.action_failed.connect(lambda msg: self.statusBar().showMessage(msg, 4000))
+        self.annotate_view.collapse_requested.connect(lambda: self._switch_mode(0))
         self.side_panel_stack.addWidget(self.annotate_view)  # index 0
         self.compose_view = ComposeModeWidget(self.registry, self.undo_stack, self.read_view.viewer)
         self.compose_view.action_failed.connect(lambda msg: self.statusBar().showMessage(msg, 4000))
+        self.compose_view.collapse_requested.connect(lambda: self._switch_mode(0))
         self.side_panel_stack.addWidget(self.compose_view)  # index 1
-        self.side_panel_stack.hide()
+        # 예전엔 여기서 side_panel_stack.hide()로 시작 상태(읽기)를 만들었는데, 라운드11의
+        # 스플리터 손잡이(B1)가 "패널 위젯이 hide()되면 그 옆 핸들도 같이 사라진다"는 Qt
+        # 기본 동작 때문에 접힌 상태에서 안 보이게 되는 문제가 있었다 — 위젯은 계속
+        # show() 상태로 두고 폭(setSizes)만 0으로 줄이는 방식(_set_panel_collapsed)으로
+        # 바꿔, 아래 setSizes 호출 하나로 시작 상태를 대신한다(더 이상 .hide()를 안 씀).
 
         # 뼈대 재검토 라운드5(1191c716, 2026-09-09) — 도구는 이제 사이드패널이 아니라
         # 항상 보이는 메인 툴바에 있다. annotate_view가 만든(자기 레이아웃엔 안 넣은)
@@ -433,7 +478,8 @@ class MainWindow(QMainWindow):
 
         self._splitter.setStretchFactor(0, 0)
         self._splitter.setStretchFactor(1, 1)
-        self._splitter.setSizes([260, 840])
+        self._splitter.setSizes([0, 1100])  # 시작 상태 = 읽기(패널 접힘, _active_mode=0)
+        self._splitter.set_collapsed_arrow(True)
         root.addWidget(self._splitter, 1)
 
         self.setCentralWidget(central)
@@ -662,6 +708,35 @@ class MainWindow(QMainWindow):
             return
         self._switch_mode(index)
 
+    def _on_splitter_handle_clicked(self) -> None:
+        """패널·캔버스 경계의 접기 손잡이(라운드11 베이크오프 B1) — 지금 패널이 열려
+        있으면 닫고, 닫혀 있으면 마지막으로 열려 있던 패널(주석목록/구성)을 그대로
+        되돌린다. 레일 버튼을 다시 찾아 누를 필요 없이 이 손잡이 하나로 왕복 가능."""
+        if self._active_mode == 0:
+            self._switch_mode(self._last_panel_mode)
+        else:
+            self._switch_mode(0)
+
+    def _set_panel_collapsed(self, collapsed: bool) -> None:
+        """패널을 접거나 편다 — `side_panel_stack.hide()`가 아니라 스플리터 폭을
+        0으로/복원하는 방식을 쓴다(라운드11). 위젯을 hide()하면 그 옆 스플리터 핸들도
+        Qt 기본 동작으로 같이 사라져, 핸들에 박아 둔 접기 손잡이(B1)가 패널이 닫힌
+        동안 사라지는 문제가 있었다 — 위젯은 항상 show() 상태로 두고 폭만 조절한다."""
+        sizes = self._splitter.sizes()
+        total = sum(sizes) or 1
+        currently_collapsed = sizes[0] <= 1
+        if collapsed == currently_collapsed:
+            self._splitter.set_collapsed_arrow(collapsed)
+            return
+        if collapsed:
+            if sizes[0] > 1:
+                self._last_panel_width = sizes[0]
+            self._splitter.setSizes([0, total])
+        else:
+            width = min(self._last_panel_width, max(total - 200, 120))
+            self._splitter.setSizes([width, total - width])
+        self._splitter.set_collapsed_arrow(collapsed)
+
     def _switch_mode(self, index: int) -> None:
         # 캔버스(read_view)는 세 모드 어디서든 안 바뀐다(라운드4) — 여기서 하는 일은
         # 사이드 패널(side_panel_stack)의 내용을 고르고 여닫는 것뿐이다. 도구 선택은
@@ -670,12 +745,14 @@ class MainWindow(QMainWindow):
         self._active_mode = index
         if index == 1:  # 주석
             self.side_panel_stack.setCurrentWidget(self.annotate_view)
-            self.side_panel_stack.show()
+            self._last_panel_mode = 1
+            self._set_panel_collapsed(False)
         elif index == 2:  # 구성
             self.side_panel_stack.setCurrentWidget(self.compose_view)
-            self.side_panel_stack.show()
+            self._last_panel_mode = 2
+            self._set_panel_collapsed(False)
         else:  # 읽기 — 전용 레일 버튼이 없다(라운드5).
-            self.side_panel_stack.hide()
+            self._set_panel_collapsed(True)
         button = self._mode_group.button(index)
         if button is not None:
             button.setChecked(True)
