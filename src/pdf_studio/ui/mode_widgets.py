@@ -169,9 +169,31 @@ def _tool_icon(tool_id: str | None, theme: Theme) -> QIcon:
     )
 
 
-def _build_panel_header(title: str, on_collapse, parent: QWidget) -> QWidget:
+def _compact_icon(compact: bool, theme: Theme) -> QIcon:
+    """도구줄 축소 토글(라운드11 A3) 아이콘 — 지금 축소 상태면 "펼치기" 아이콘을,
+    아니면 "축소하기" 아이콘을 보여준다(다음에 누르면 될 동작을 그린다)."""
+    return icon_assets.get_icon(
+        "toolbar_expand" if compact else "toolbar_compact",
+        ink_off=theme.ink,
+        ink_on=theme.accent_ink,
+        accent=theme.accent,
+        panel=theme.panel,
+    )
+
+
+def _panel_header_collapse_icon(theme: Theme) -> QIcon:
+    return icon_assets.get_icon(
+        "chevron_left", ink_off=theme.ink_muted, ink_on=theme.ink_muted, accent=theme.accent, panel=theme.panel
+    )
+
+
+def _build_panel_header(title: str, on_collapse, parent: QWidget) -> tuple[QWidget, QToolButton]:
     """사이드 패널 헤더 한 줄(제목 + 접기 아이콘) — §3-1 라운드11 베이크오프 B2.
-    AnnotateModeWidget·ComposeModeWidget이 공유하는 헤더 모양이라 여기 하나로 뺀다."""
+    AnnotateModeWidget·ComposeModeWidget이 공유하는 헤더 모양이라 여기 하나로 뺀다.
+
+    아이콘은 유니코드 글자("❮") 대신 icons.py 듀오톤(`chevron_left`)을 쓴다 — 도구줄
+    축소 토글과 같은 실측 피드백(2026-09-11, 폰트 글자가 가늘어 잘 안 보임)을 미리
+    피하려는 것."""
     header = QWidget(parent)
     row = QHBoxLayout(header)
     row.setContentsMargins(0, 0, 0, 0)
@@ -182,13 +204,14 @@ def _build_panel_header(title: str, on_collapse, parent: QWidget) -> QWidget:
     row.addWidget(label)
     row.addStretch()
     collapse_button = QToolButton(header)
-    collapse_button.setText("❮")
+    collapse_button.setIcon(_panel_header_collapse_icon(get_active_theme()))
+    collapse_button.setIconSize(QSize(14, 14))
     collapse_button.setToolTip("패널 접기")
     collapse_button.setAutoRaise(True)
-    collapse_button.setFixedSize(18, 18)
+    collapse_button.setFixedSize(22, 22)
     collapse_button.clicked.connect(on_collapse)
     row.addWidget(collapse_button)
-    return header
+    return header, collapse_button
 
 
 class AnnotateModeWidget(QWidget):
@@ -257,7 +280,10 @@ class AnnotateModeWidget(QWidget):
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(4)
 
-        layout.addWidget(_build_panel_header("주석 목록", self.collapse_requested.emit, self))
+        header, self._header_collapse_button = _build_panel_header(
+            "주석 목록", self.collapse_requested.emit, self
+        )
+        layout.addWidget(header)
 
         self.panel = QListWidget(self)
         self.panel.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -309,12 +335,18 @@ class AnnotateModeWidget(QWidget):
         # 도구 줄 축소 토글(§3-1 라운드11 베이크오프 A3, 사용자 확정) — 아무 도구도 안
         # 숨기고 아이콘 크기만 줄여 더 좁은 자리에 10개를 그대로 담는다. XChange의
         # 리본 축소 버튼처럼 도구 줄 오른쪽 끝에 항상 있는 아이콘 하나로 토글.
+        #
+        # 실측 피드백(2026-09-11) — 처음엔 유니코드 글자("⤢")만 놓고 아이콘 크기
+        # 지정을 안 해서, 옆의 28px 듀오톤 아이콘들 사이에서 유독 작고 흐리게
+        # 보였다("우상단은 잘 안 보임"). 다른 도구 버튼과 완전히 같은 방식
+        # (icons.py 듀오톤 + setIconSize)으로 바꿔 시인성을 맞췄다.
         bar_layout.addStretch()
         self._compact_button = QToolButton(bar)
-        self._compact_button.setText("⤢")
+        self._compact_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self._compact_button.setIconSize(QSize(self.NORMAL_ICON_SIZE, self.NORMAL_ICON_SIZE))
+        self._compact_button.setIcon(_compact_icon(False, theme))
         self._compact_button.setToolTip("도구 아이콘 촘촘하게")
         self._compact_button.setCheckable(True)
-        self._compact_button.setAutoRaise(True)
         self._compact_button.clicked.connect(self._toggle_compact_icons)
         bar_layout.addWidget(self._compact_button)
         return bar
@@ -323,7 +355,7 @@ class AnnotateModeWidget(QWidget):
         size = self.COMPACT_ICON_SIZE if checked else self.NORMAL_ICON_SIZE
         for button in self._tool_buttons.values():
             button.setIconSize(QSize(size, size))
-        self._compact_button.setText("⤡" if checked else "⤢")
+        self._compact_button.setIcon(_compact_icon(checked, get_active_theme()))
 
     def refresh_icons(self, theme: Theme) -> None:
         """테마가 바뀔 때(MainWindow._apply_theme) 도구 아이콘을 새 색으로 다시 그린다 —
@@ -331,6 +363,8 @@ class AnnotateModeWidget(QWidget):
         참조) 테마 전환마다 이 메서드를 호출해 다시 만들어야 한다."""
         for tool_id, button in self._tool_buttons.items():
             button.setIcon(_tool_icon(tool_id, theme))
+        self._compact_button.setIcon(_compact_icon(self._compact_button.isChecked(), theme))
+        self._header_collapse_button.setIcon(_panel_header_collapse_icon(theme))
 
     def _build_color_strip(self) -> QWidget:
         """밑줄·취소선·도형·잉크·스탬프가 공유하는 색 선택줄(M5) — 해당 도구가 선택된
@@ -746,7 +780,10 @@ class ComposeModeWidget(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(4)
-        layout.addWidget(_build_panel_header("구성", self.collapse_requested.emit, self))
+        header, self._header_collapse_button = _build_panel_header(
+            "구성", self.collapse_requested.emit, self
+        )
+        layout.addWidget(header)
 
         self.page_list = PageListWidget(self)
         self.page_list.setViewMode(QListWidget.ViewMode.IconMode)
@@ -765,6 +802,11 @@ class ComposeModeWidget(QWidget):
 
         viewer.document_opened.connect(self._on_document_changed)
         viewer.document_changed.connect(self._on_document_changed)
+
+    def refresh_icons(self, theme: Theme) -> None:
+        """테마가 바뀔 때(MainWindow._apply_theme) 헤더 접기 아이콘을 새 색으로 다시
+        그린다 — AnnotateModeWidget.refresh_icons()와 같은 이유(icons.py 모듈 docstring)."""
+        self._header_collapse_button.setIcon(_panel_header_collapse_icon(theme))
 
     # ---- 목록 갱신 ----
 

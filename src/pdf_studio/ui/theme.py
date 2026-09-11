@@ -115,10 +115,10 @@ def build_stylesheet(theme: Theme) -> str:
     QStackedWidget#sidePanel QListWidget::item:selected {{ background: {theme.accent}; color: {theme.accent_ink}; }}
     QSplitter::handle {{ background: {theme.border}; }}
     QToolButton#panelCollapseHandle {{
-        background: {theme.panel}; color: {theme.ink_muted}; border: 1px solid {theme.border};
-        border-radius: 4px;
+        background: {theme.accent}; border: 1px solid {theme.accent};
+        border-radius: 5px;
     }}
-    QToolButton#panelCollapseHandle:hover {{ background: {theme.accent}; color: {theme.accent_ink}; border-color: {theme.accent}; }}
+    QToolButton#panelCollapseHandle:hover {{ border: 2px solid {theme.ink}; }}
     QLabel#panelHeader {{ color: {theme.ink_muted}; }}
     QLineEdit#globalSearchInput {{
         background: {theme.panel}; color: {theme.ink}; border: 1px solid {theme.border};

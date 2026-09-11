@@ -73,8 +73,13 @@ class _PanelSplitter(QSplitter):
         handle = super().createHandle()
         button = QToolButton(handle)
         button.setObjectName("panelCollapseHandle")  # 색은 theme.build_stylesheet가 입힌다(라운드11)
-        button.setText("❮")
-        button.setFixedSize(14, 26)
+        # 실측 피드백(2026-09-11) — 처음엔 14×26px에 유니코드 글자("❮")만 놓아 "중간
+        # 버튼은 크기도 작고 잘 안 보임"이라는 지적을 받았다. 20×48px로 키우고 글자
+        # 대신 icons.py 듀오톤(chevron_left/right)을 써서 다른 아이콘들과 같은 굵기로
+        # 맞췄다 — theme.py의 QToolButton#panelCollapseHandle 배경색과 함께 봐야 한다.
+        button.setFixedSize(20, 48)
+        button.setIconSize(QSize(14, 14))
+        button.setIcon(self._collapse_handle_icon(False))
         button.setCursor(Qt.CursorShape.PointingHandCursor)
         button.setToolTip("패널 접기/펼치기")
         button.clicked.connect(self.toggle_requested.emit)
@@ -86,10 +91,29 @@ class _PanelSplitter(QSplitter):
         self._handle_button = button
         return handle
 
+    @staticmethod
+    def _collapse_handle_icon(collapsed: bool):
+        theme = get_active_theme()
+        return icon_assets.get_icon(
+            "chevron_right" if collapsed else "chevron_left",
+            ink_off=theme.accent_ink,
+            ink_on=theme.accent_ink,
+            accent=theme.accent,
+            panel=theme.panel,
+        )
+
     def set_collapsed_arrow(self, collapsed: bool) -> None:
         button = getattr(self, "_handle_button", None)
         if button is not None:
-            button.setText("❯" if collapsed else "❮")
+            button.setProperty("_collapsed", collapsed)
+            button.setIcon(self._collapse_handle_icon(collapsed))
+
+    def refresh_theme(self) -> None:
+        """테마가 바뀔 때(MainWindow._apply_theme) 핸들 아이콘 색도 다시 그린다."""
+        button = getattr(self, "_handle_button", None)
+        if button is not None:
+            collapsed = bool(button.property("_collapsed"))
+            button.setIcon(self._collapse_handle_icon(collapsed))
 
 
 class _IncrementDemoCounter(QUndoCommand):
@@ -443,6 +467,9 @@ class MainWindow(QMainWindow):
         # 라운드11(베이크오프 B1) — 패널·캔버스 경계에 항상 있는 접기 손잡이가 필요해
         # 평범한 QSplitter 대신 _PanelSplitter를 쓴다.
         self._splitter = _PanelSplitter(Qt.Orientation.Horizontal, central)
+        # 기본 핸들 폭(플랫폼 기본값 ~4~9px)이 접기 버튼(20px)보다 좁아 버튼이 그
+        # 폭에 맞춰 잘려 보이는 문제를 실측으로 발견 — 버튼이 다 들어갈 만큼 넓힌다.
+        self._splitter.setHandleWidth(20)
         self._splitter.toggle_requested.connect(self._on_splitter_handle_clicked)
 
         self.side_panel_stack = QStackedWidget(self._splitter)
@@ -695,6 +722,8 @@ class MainWindow(QMainWindow):
                 )
             )
         self.annotate_view.refresh_icons(theme)
+        self.compose_view.refresh_icons(theme)
+        self._splitter.refresh_theme()
         self.read_view.viewer.apply_canvas_theme(theme.panel)
         self._theme_button.setText(f"🎨 {theme.label}")
         self._theme_button.setToolTip(f"테마: {theme.label} — 클릭하면 다음 테마로")
