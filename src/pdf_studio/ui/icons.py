@@ -132,23 +132,6 @@ _ICON_BODIES: dict[str, str] = {
         '<rect x="5" y="4" width="12" height="15" rx="1.8" fill="{bg}"/>'
         '<rect x="5" y="4" width="12" height="15" rx="1.8" fill="none" stroke="{c}" stroke-width="1.6"/>'
     ),
-    "toolbar_compact": (
-        # 도구줄 축소 토글(§3-1 라운드11 A3, 지금 보통 크기 → 누르면 축소). 실측
-        # 피드백 2차(2026-09-11) — 1차 시도는 코너 꺾쇠+대각선만으로 방향을 나타내려
-        # 했는데 화살촉이 없어 "펼치기"와 시각적으로 거의 구분이 안 됐다(둘 다 그냥
-        # 사각형 네 귀퉁이 모양으로 보임). 업계 표준 "압축(compress)" 아이콘 — 꺾쇠가
-        # 중앙 쪽에 있고 거기서 선이 모서리로 뻗어나간다 — 로 바꿔 "펼치기"(모서리에
-        # 꺾쇠) 아이콘과 형태 자체가 다르게 만들었다.
-        '<path d="M9 3v3a3 3 0 0 1-3 3H3M15 3v3a3 3 0 0 0 3 3h3'
-        'M9 21v-3a3 3 0 0 0-3-3H3M15 21v-3a3 3 0 0 1 3-3h3" '
-        'fill="none" stroke="{c}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>'
-    ),
-    "toolbar_expand": (
-        # 위 아이콘의 반대 상태(지금 축소돼 있음, 누르면 원래 크기로) — 꺾쇠가 모서리에
-        # 있는 표준 "전체화면/펼치기" 모양(compress 아이콘과 형태가 뚜렷이 다름).
-        '<path d="M3 9V3h6M21 9V3h-6M3 15v6h6M21 15v6h-6" '
-        'fill="none" stroke="{c}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>'
-    ),
     "chevron_left": (
         # 패널 접기 손잡이(§3-1 라운드11 B1) — 유니코드 "❮"이 폰트에 따라 너무 가늘게
         # 나와(실측 피드백) 다른 아이콘과 같은 굵은 선 스타일로 교체.

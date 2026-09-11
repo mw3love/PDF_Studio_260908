@@ -25,7 +25,14 @@ from ..commands import Command, CommandRegistry
 from . import icons as icon_assets
 from .command_palette import CommandPalette
 from .mode_widgets import AnnotateModeWidget, ComposeModeWidget, ReadModeWidget
-from .theme import build_stylesheet, get_active_theme, next_theme_id, rail_button_style, set_active_theme
+from .theme import (
+    THEME_ORDER,
+    THEMES,
+    build_stylesheet,
+    get_active_theme,
+    rail_button_style,
+    set_active_theme,
+)
 
 AUTOSAVE_INTERVAL_MS = 5 * 60 * 1000  # PRD §5 N3 — 기본 5분 간격
 
@@ -73,12 +80,12 @@ class _PanelSplitter(QSplitter):
         handle = super().createHandle()
         button = QToolButton(handle)
         button.setObjectName("panelCollapseHandle")  # 색은 theme.build_stylesheet가 입힌다(라운드11)
-        # 실측 피드백(2026-09-11) — 처음엔 14×26px에 유니코드 글자("❮")만 놓아 "중간
-        # 버튼은 크기도 작고 잘 안 보임"이라는 지적을 받았다. 20×48px로 키우고 글자
-        # 대신 icons.py 듀오톤(chevron_left/right)을 써서 다른 아이콘들과 같은 굵기로
-        # 맞췄다 — theme.py의 QToolButton#panelCollapseHandle 배경색과 함께 봐야 한다.
-        button.setFixedSize(20, 48)
-        button.setIconSize(QSize(14, 14))
+        # 실측 피드백 1차(2026-09-11) — 처음엔 14×26px에 유니코드 글자("❮")만 놓아
+        # "중간 버튼은 크기도 작고 잘 안 보임"이라는 지적을 받아 20×48px + icons.py
+        # 듀오톤(chevron_left/right)로 키웠다. 2차 피드백 — 이번엔 "너무 두껍다,
+        # 절반너비 정도가 적당" — 너비만 절반(20→10px)으로 줄이고 높이는 유지.
+        button.setFixedSize(10, 48)
+        button.setIconSize(QSize(8, 8))
         button.setIcon(self._collapse_handle_icon(False))
         button.setCursor(Qt.CursorShape.PointingHandCursor)
         button.setToolTip("패널 접기/펼치기")
@@ -240,6 +247,14 @@ class MainWindow(QMainWindow):
                 callback=lambda: self.read_view.viewer.fit_width(),
                 category="view",
                 is_enabled=self._has_document,
+            )
+        )
+        self.registry.register(
+            Command(
+                id="view.compact_toolbar",
+                title="도구 아이콘 촘촘하게",
+                callback=lambda: self.annotate_view.toggle_compact_icons(),
+                category="view",
             )
         )
         self.registry.register(
@@ -467,9 +482,10 @@ class MainWindow(QMainWindow):
         # 라운드11(베이크오프 B1) — 패널·캔버스 경계에 항상 있는 접기 손잡이가 필요해
         # 평범한 QSplitter 대신 _PanelSplitter를 쓴다.
         self._splitter = _PanelSplitter(Qt.Orientation.Horizontal, central)
-        # 기본 핸들 폭(플랫폼 기본값 ~4~9px)이 접기 버튼(20px)보다 좁아 버튼이 그
-        # 폭에 맞춰 잘려 보이는 문제를 실측으로 발견 — 버튼이 다 들어갈 만큼 넓힌다.
-        self._splitter.setHandleWidth(20)
+        # 기본 핸들 폭(플랫폼 기본값 ~4~9px)이 접기 버튼보다 좁아 버튼이 그 폭에 맞춰
+        # 잘려 보이는 문제를 실측으로 발견 — 버튼(10px, 2차 피드백으로 폭 절반 축소)이
+        # 다 들어갈 만큼만 넓힌다.
+        self._splitter.setHandleWidth(10)
         self._splitter.toggle_requested.connect(self._on_splitter_handle_clicked)
 
         self.side_panel_stack = QStackedWidget(self._splitter)
@@ -557,6 +573,11 @@ class MainWindow(QMainWindow):
         view_menu.addAction(self._make_action("view.zoom.reset"))
         view_menu.addAction(self._make_action("view.zoom.fit_width"))
         view_menu.addSeparator()
+        # 라운드12(2026-09-11, 사용자 피드백) — 도구줄 축소 토글은 원래 도구줄 오른쪽
+        # 끝의 전용 버튼이었으나 "버튼으로 만드는건 별로임 — 메뉴에 숨기던지"로 여기로
+        # 옮김(AnnotateModeWidget.toggle_compact_icons 참조).
+        view_menu.addAction(self._make_action("view.compact_toolbar"))
+        view_menu.addSeparator()
         view_menu.addAction(self._make_action("search.open"))
 
         annotate_menu = menubar.addMenu("주석(&A)")
@@ -572,9 +593,14 @@ class MainWindow(QMainWindow):
         help_menu.setEnabled(False)  # 자리표시자
 
         # 우상단 명령 검색(S3 아이디어, "우상단에 작게"로 위치 조정 — 라운드4) + 테마
-        # 순환 버튼(라운드6에선 상태바 우측에 있었으나 2026-09-10 요청으로 이 옆으로
+        # 선택 칩 3개(라운드6에선 상태바 우측에 있었으나 2026-09-10 요청으로 이 옆으로
         # 이동 — 검색창과 함께 "우상단 도구 묶음"으로 통일). 코너 위젯은 한 개만
         # 꽂을 수 있어 컨테이너 하나에 둘을 담는다.
+        #
+        # 라운드12(2026-09-11, 사용자 스크린샷 피드백) — "테마 3개 변경하는거 조그만한
+        # 칩같은걸로 3개 만들어서 빠르게 선택"을 요청받아, 순환(클릭할 때마다 다음
+        # 테마로) 방식의 텍스트 버튼 하나를 원 모양 칩 3개(테마당 하나, 그 테마의
+        # accent 색으로 채움)로 교체 — 어느 테마든 한 번에 바로 고를 수 있다.
         corner = QWidget(menubar)
         corner_layout = QHBoxLayout(corner)
         corner_layout.setContentsMargins(4, 0, 8, 0)
@@ -584,11 +610,19 @@ class MainWindow(QMainWindow):
         self._search_entry.setFixedWidth(200)
         corner_layout.addWidget(self._search_entry)
 
-        self._theme_button = QToolButton(corner)
-        self._theme_button.setObjectName("themeButton")  # 색은 theme.build_stylesheet가 입힌다
-        self._theme_button.setAutoRaise(True)
-        self._theme_button.clicked.connect(self._cycle_theme)
-        corner_layout.addWidget(self._theme_button)
+        self._theme_chips: list[tuple[QToolButton, str]] = []
+        chip_row = QWidget(corner)
+        chip_layout = QHBoxLayout(chip_row)
+        chip_layout.setContentsMargins(0, 0, 0, 0)
+        chip_layout.setSpacing(4)
+        for theme_id in THEME_ORDER:
+            chip = QToolButton(chip_row)
+            chip.setFixedSize(16, 16)
+            chip.setToolTip(THEMES[theme_id].label)
+            chip.clicked.connect(lambda _checked=False, tid=theme_id: self._apply_theme(tid))
+            chip_layout.addWidget(chip)
+            self._theme_chips.append((chip, theme_id))
+        corner_layout.addWidget(chip_row)
 
         menubar.setCornerWidget(corner, Qt.Corner.TopRightCorner)
 
@@ -692,9 +726,6 @@ class MainWindow(QMainWindow):
     def _open_palette(self) -> None:
         CommandPalette(self.registry, self).exec()
 
-    def _cycle_theme(self) -> None:
-        self._apply_theme(next_theme_id(get_active_theme().id))
-
     def _apply_theme(self, theme_id: str, *, persist: bool = True) -> None:
         """테마 3종(라운드6) 전환 — QApplication 전역 스타일시트(크롬)·레일 버튼(개별
         setStyleSheet라 전역 시트로는 안 닿음)·캔버스 배경(QSS로 안 닿는 이유는
@@ -725,8 +756,14 @@ class MainWindow(QMainWindow):
         self.compose_view.refresh_icons(theme)
         self._splitter.refresh_theme()
         self.read_view.viewer.apply_canvas_theme(theme.panel)
-        self._theme_button.setText(f"🎨 {theme.label}")
-        self._theme_button.setToolTip(f"테마: {theme.label} — 클릭하면 다음 테마로")
+        for chip, chip_theme_id in self._theme_chips:
+            chip_theme = THEMES[chip_theme_id]
+            ring = theme.ink if chip_theme_id == theme_id else "transparent"
+            chip.setStyleSheet(
+                f"QToolButton {{ background: {chip_theme.accent}; border-radius: 8px; "
+                f"border: 2px solid {ring}; }}"
+            )
+            chip.setToolTip(f"{chip_theme.label}{' (현재 테마)' if chip_theme_id == theme_id else ''}")
         if persist:
             self._settings_store.save_theme(theme.id)
 

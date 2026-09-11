@@ -75,14 +75,6 @@ def set_active_theme(theme_id: str) -> Theme:
     return THEMES[_active_theme_id]
 
 
-def next_theme_id(current_id: str) -> str:
-    try:
-        index = THEME_ORDER.index(current_id)
-    except ValueError:
-        index = -1
-    return THEME_ORDER[(index + 1) % len(THEME_ORDER)]
-
-
 def _hex_to_rgb(hex_color: str) -> tuple[int, int, int]:
     value = hex_color.lstrip("#")
     return int(value[0:2], 16), int(value[2:4], 16), int(value[4:6], 16)
@@ -107,8 +99,6 @@ def build_stylesheet(theme: Theme) -> str:
     QToolBar QLabel {{ color: {theme.ink}; }}
     QLabel#emptyStateLabel {{ color: {theme.ink_muted}; font-size: 14px; }}
     QStatusBar {{ background: {theme.panel}; color: {theme.ink_muted}; border-top: 1px solid {theme.border}; }}
-    QToolButton#themeButton {{ color: {theme.ink}; padding: 4px 8px; border-radius: 6px; }}
-    QToolButton#themeButton:hover {{ background: {theme.panel}; }}
     #modeRail {{ background: {theme.panel}; border-right: 1px solid {theme.border}; }}
     QStackedWidget#sidePanel {{ background: {theme.panel}; border-right: 1px solid {theme.border}; }}
     QStackedWidget#sidePanel QListWidget {{ background: {theme.panel}; color: {theme.ink}; border: none; }}

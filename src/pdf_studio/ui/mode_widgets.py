@@ -169,18 +169,6 @@ def _tool_icon(tool_id: str | None, theme: Theme) -> QIcon:
     )
 
 
-def _compact_icon(compact: bool, theme: Theme) -> QIcon:
-    """도구줄 축소 토글(라운드11 A3) 아이콘 — 지금 축소 상태면 "펼치기" 아이콘을,
-    아니면 "축소하기" 아이콘을 보여준다(다음에 누르면 될 동작을 그린다)."""
-    return icon_assets.get_icon(
-        "toolbar_expand" if compact else "toolbar_compact",
-        ink_off=theme.ink,
-        ink_on=theme.accent_ink,
-        accent=theme.accent,
-        panel=theme.panel,
-    )
-
-
 def _panel_header_collapse_icon(theme: Theme) -> QIcon:
     return icon_assets.get_icon(
         "chevron_left", ink_off=theme.ink_muted, ink_on=theme.ink_muted, accent=theme.accent, panel=theme.panel
@@ -331,31 +319,19 @@ class AnnotateModeWidget(QWidget):
             self._tool_buttons[tool_id] = button
             bar_layout.addWidget(button)
         self._tool_buttons[None].setChecked(True)
-
-        # 도구 줄 축소 토글(§3-1 라운드11 베이크오프 A3, 사용자 확정) — 아무 도구도 안
-        # 숨기고 아이콘 크기만 줄여 더 좁은 자리에 10개를 그대로 담는다. XChange의
-        # 리본 축소 버튼처럼 도구 줄 오른쪽 끝에 항상 있는 아이콘 하나로 토글.
-        #
-        # 실측 피드백(2026-09-11) — 처음엔 유니코드 글자("⤢")만 놓고 아이콘 크기
-        # 지정을 안 해서, 옆의 28px 듀오톤 아이콘들 사이에서 유독 작고 흐리게
-        # 보였다("우상단은 잘 안 보임"). 다른 도구 버튼과 완전히 같은 방식
-        # (icons.py 듀오톤 + setIconSize)으로 바꿔 시인성을 맞췄다.
-        bar_layout.addStretch()
-        self._compact_button = QToolButton(bar)
-        self._compact_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
-        self._compact_button.setIconSize(QSize(self.NORMAL_ICON_SIZE, self.NORMAL_ICON_SIZE))
-        self._compact_button.setIcon(_compact_icon(False, theme))
-        self._compact_button.setToolTip("도구 아이콘 촘촘하게")
-        self._compact_button.setCheckable(True)
-        self._compact_button.clicked.connect(self._toggle_compact_icons)
-        bar_layout.addWidget(self._compact_button)
+        self._compact_icons = False  # §3-1 라운드11 A3 상태 — 라운드12에서 버튼을 메뉴로 옮김
         return bar
 
-    def _toggle_compact_icons(self, checked: bool) -> None:
-        size = self.COMPACT_ICON_SIZE if checked else self.NORMAL_ICON_SIZE
+    def toggle_compact_icons(self) -> None:
+        """도구 줄 아이콘을 28↔18px로 전환(§3-1 라운드11 A3, 아무 도구도 안 숨김).
+
+        라운드11은 이 자리에 전용 토글 버튼(도구 줄 오른쪽 끝)을 뒀는데, 라운드12
+        사용자 피드백("우측 버튼으로 만드는건 별로임 — 메뉴에 숨기던지")으로 버튼을
+        없애고 MainWindow가 "보기" 메뉴 항목에서 이 메서드를 직접 호출하도록 바꿨다."""
+        self._compact_icons = not self._compact_icons
+        size = self.COMPACT_ICON_SIZE if self._compact_icons else self.NORMAL_ICON_SIZE
         for button in self._tool_buttons.values():
             button.setIconSize(QSize(size, size))
-        self._compact_button.setIcon(_compact_icon(checked, get_active_theme()))
 
     def refresh_icons(self, theme: Theme) -> None:
         """테마가 바뀔 때(MainWindow._apply_theme) 도구 아이콘을 새 색으로 다시 그린다 —
@@ -363,7 +339,6 @@ class AnnotateModeWidget(QWidget):
         참조) 테마 전환마다 이 메서드를 호출해 다시 만들어야 한다."""
         for tool_id, button in self._tool_buttons.items():
             button.setIcon(_tool_icon(tool_id, theme))
-        self._compact_button.setIcon(_compact_icon(self._compact_button.isChecked(), theme))
         self._header_collapse_button.setIcon(_panel_header_collapse_icon(theme))
 
     def _build_color_strip(self) -> QWidget:

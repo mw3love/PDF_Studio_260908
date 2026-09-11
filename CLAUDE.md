@@ -92,7 +92,7 @@ PRD §9 로드맵의 M0~M7이 모두 완료됐다(2026-09-09, `context_menu.inst
 
 **테마 시스템 구현(라운드6, 2026-09-10)** — `/design-bakeoff` "처음부터 다시" 요청 → `deep-interview`로 재점검한 결과, 구조(레일+상시 툴바+탭 전환형 패널)는 라운드5와 사실상 같음이 PDF-XChange·Foxit 구조 조사로 확인돼 재작업 없이 유지, 시각 스타일만 다시 베이크오프(아티팩트 `f18bd7ba`, `~/.claude/design-system/projects/pdf-studio.md` 라운드6). 3안 전부 "좋음" 판정 → 라운드2와 같은 "N개 다 좋다 → 가변값" 패턴으로 **선택 가능한 테마 3종**(코랄·클래식·다크 앰버)으로 확정, 그 자리에서 바로 구현까지 진행(사용자 확인).
 
-- `src/pdf_studio/ui/theme.py`(신설) — `Theme` 데이터클래스 + `THEMES`(코랄/클래식/다크 앰버 hex 토큰) + `build_stylesheet()`(앱 크롬 전용 QSS — 의도적으로 `QWidget`을 통째로 안 건드림, 아래 참조) + `rail_button_style()` + `next_theme_id()`(상태바 순환용).
+- `src/pdf_studio/ui/theme.py`(신설) — `Theme` 데이터클래스 + `THEMES`(코랄/클래식/다크 앰버 hex 토큰) + `build_stylesheet()`(앱 크롬 전용 QSS — 의도적으로 `QWidget`을 통째로 안 건드림, 아래 참조) + `rail_button_style()`. ⚠ 순환 전환용 `next_theme_id()`는 라운드12에서 제거됨 — 테마는 이제 우상단 색칩 3개로 바로 선택(아래 라운드12 참조).
 - `src/pdf_studio/app_settings.py`(신설) — `AppSettingsStore`: 선택한 테마를 `%APPDATA%\PDF Studio\settings.json`에 저장(view_state.py와 같은 tmp+`os.replace` 원자적 교체 패턴 재사용). 문서별 상태(view_state.py)와 달리 앱 전역 설정이라 분리.
 - `MainWindow`에 상태바 순환 버튼(라운드6 확정 — 메뉴 하위가 아니라 항상 보이는 자리) 추가, 클릭마다 `THEME_ORDER`를 한 칸씩 돎. `_apply_theme()`이 QApplication 전역 스타일시트·레일 버튼 개별 스타일·캔버스 배경 세 곳을 함께 맞춘다.
 - **PDF 용지·주석 마킹 색(하이라이트·밑줄 등)은 테마 무관 고정** — 라운드6 결정 그대로, `document.py`/`viewer_widget.py`의 기존 주석 색 상수는 손대지 않음. 크롬에서 유일하게 테마를 따라야 했던 예외는 `viewer_widget.py`의 그리기-미리보기 펜(원래 코랄 상수 하드코딩, "크롬 강조색을 여기서만 예외적으로 씀"이라고 이미 주석에 적혀 있었음)뿐이라 이걸 활성 테마를 읽는 함수(`_draw_preview_pen`/`_draw_preview_brush`)로 바꿈. `CORAL` 전역 상수(`mode_widgets.py`)는 제거.
@@ -151,6 +151,12 @@ PRD §9 로드맵의 M0~M7이 모두 완료됐다(2026-09-09, `context_menu.inst
 - **패널 헤더 접기 아이콘**도 같은 원인(유니코드 "❮")이라 선제적으로 `chevron_left` 듀오톤 아이콘으로 교체(22px 버튼, 14px 아이콘).
 - **스플리터 핸들** — 버튼 자체를 14×26→20×48px로 키우고 텍스트 대신 `chevron_left`/`chevron_right` 아이콘(흰색, accent 배경 위)으로 교체했는데, **`QSplitter.handleWidth()`(플랫폼 기본값, 버튼보다 좁음)가 핸들 위젯 자체를 그 좁은 폭으로 잘라버려 20px 버튼이 잘려 보이는 2차 버그**를 스크린샷으로 발견 — `self._splitter.setHandleWidth(20)`으로 핸들 트랙 자체를 버튼 폭만큼 넓혀 해결. 배경도 `theme.panel`(패널색, 튀어 보임 — 이전 시도)에서 `theme.accent`(강조색 배경 + 흰 아이콘, 상시 눈에 띄게)로 바꿈.
 **검증 — 실조건검증(실제 스크린샷 확대 크롭으로 확인)**: 압축 토글 두 상태(정상/체크됨)가 서로 다른 아이콘 모양으로 뚜렷이 구분됨, 핸들이 실제로 20px 폭 그대로 보이고 안의 화살표(열림=`<`/닫힘=`>`)까지 선명, 코랄·다크앰버 두 테마 모두 확인. 스모크 테스트(접기/펼치기/압축 토글 왕복) 회귀 없음 재확인. **여전히 미확인**: 실제 마우스로 20×48px 핸들 버튼을 누르는 제스처.
+
+**라운드12 — 세 번째 스크린샷 피드백(같은 날, 2026-09-11) 반영 완료** — "가운데 접기 버튼 너무 두껍다(절반너비 정도가 적당) / 우상단 테마 3개를 칩같은 걸로 빠르게 선택하게 / 도구바 우측 압축 버튼은 메뉴나 우클릭에 숨기고 버튼으로 두지 말 것"이라는 세 지적을 그대로 반영:
+- **스플리터 핸들 폭 절반** — `_PanelSplitter.createHandle()`의 버튼을 20×48→10×48px로(높이 유지, 너비만 절반), `MainWindow._build_ui()`의 `setHandleWidth(20)`도 10으로 맞춰 축소. 아이콘도 14→8px.
+- **테마 순환 버튼 → 색칩 3개** — 라운드6부터 있던 "클릭할 때마다 다음 테마로" 순환 버튼(`_theme_button`, 텍스트 "🎨 {테마명}")을 없애고, `THEME_ORDER`를 순회해 만든 원형 칩 3개(`self._theme_chips`, 16px, 그 테마의 accent 색으로 채움)로 교체 — 어느 테마든 한 번에 클릭. 활성 테마 칩에는 `theme.ink` 색 링(2px 테두리)을 둘러 표시. `_apply_theme()`이 매번 모든 칩의 링을 다시 계산한다. 이제 안 쓰는 `next_theme_id()`(theme.py)·`_cycle_theme()`·`QToolButton#themeButton` QSS를 정리(내 변경이 만든 고아).
+- **압축 토글 → 보기 메뉴 항목으로 이동** — 도구줄 오른쪽 끝 버튼(`AnnotateModeWidget._compact_button`)을 완전히 없애고, 커맨드 `view.compact_toolbar`(레지스트리 등록, `보기` 메뉴 안 "도구 아이콘 촘촘하게")로 옮김. `AnnotateModeWidget.toggle_compact_icons()`(공개 메서드로 승격, 이전엔 버튼 클릭 핸들러였던 `_toggle_compact_icons`)가 실제 로직을 그대로 수행 — 버튼이 없어지며 버튼 전용이던 `toolbar_compact`/`toolbar_expand` 아이콘(icons.py)·`_compact_icon()` 헬퍼도 orphan이라 같이 제거(메뉴 항목은 이 앱의 다른 메뉴 항목과 같은 관례대로 텍스트만, 아이콘 없음).
+**검증 — 실조건검증**: 코랄·다크앰버 두 테마 스크린샷으로 칩 3개(활성 테마 링 표시 포함)·얇아진 핸들·사라진 압축 버튼(도구줄이 스탬프에서 바로 끝남) 확인. `view.compact_toolbar` 커맨드를 레지스트리로 직접 실행해 아이콘 크기 28↔18px 왕복도 재확인(메뉴 클릭 자체는 미확인). 기존 패널 접기/펼치기 스모크 테스트 전부 회귀 없음.
 
 ## Project Overview
 
