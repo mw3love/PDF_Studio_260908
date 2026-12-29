@@ -490,21 +490,28 @@ class PdfDocument:
     def insert_image(self, index: int, image_path: Path) -> None:
         """이미지 한 장을 새 페이지로 만들어 index 앞에 삽입한다.
 
-        페이지 크기는 IMAGE_PAGE_DPI로 이미지 픽셀 크기를 환산해 정한다. `insert_image`에
-        `stream=`으로 바이트를 직접 넘긴다 — PRD §7의 `tobytes()` assert 실패 함정은
-        PdfDocument 자체를 tobytes()하는 별개 경로 얘기지만, 같은 이유로 파일 경로 문자열
-        대신 바이트 스트림을 쓰는 쪽이 더 안전하다고 판단해 통일했다.
+        페이지 크기는 IMAGE_PAGE_DPI로 이미지 픽셀 크기를 환산해 정한다. 그림은
+        `convert_to_pdf()`로 만든 쪽을 얹는다 — fitz의 `insert_image(stream=...)`는 촬영
+        방향(EXIF)을 무시해 세로로 찍은 휴대폰 사진이 옆으로 눕는다(2026-12-29).
         """
         try:
             pix = fitz.Pixmap(str(image_path))
+            src = fitz.open(str(image_path))
+            upright = fitz.open("pdf", src.convert_to_pdf())
+            src.close()
         except Exception as exc:
             raise PdfOpenError(f"이미지를 열 수 없음: {image_path.name} ({exc})") from exc
         width_pt = pix.width * 72.0 / IMAGE_PAGE_DPI
         height_pt = pix.height * 72.0 / IMAGE_PAGE_DPI
+        # Pixmap 크기는 촬영 방향을 반영하지 않는다 — 90도 돌려 보는 사진이면 가로세로를 바꾼다
+        shown = upright[0].rect
+        if (shown.width > shown.height) != (width_pt > height_pt):
+            width_pt, height_pt = height_pt, width_pt
 
         img_doc = fitz.open()
         page = img_doc.new_page(width=width_pt, height=height_pt)
-        page.insert_image(fitz.Rect(0, 0, width_pt, height_pt), stream=image_path.read_bytes())
+        page.show_pdf_page(page.rect, upright, 0, keep_proportion=False)
+        upright.close()
         self._doc.insert_pdf(img_doc, start_at=index)
         img_doc.close()
         self._dirty = True
