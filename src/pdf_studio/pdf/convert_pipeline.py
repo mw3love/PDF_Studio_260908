@@ -9,9 +9,8 @@
 PDF_Maker와의 관계" 참조):
 - `SaveAs("PDF")` 금지 — 한컴에 저장된 인쇄 '모아 찍기'(PrintMethod=4)를 물려받아
   2-up 가로 PDF로 나온다. `PrintToPDFEx` + `PrintMethod=0`을 쓴다.
-- `img_doc.tobytes()` 금지 — PyMuPDF 1.27+에서 assert 실패. `insert_image(stream=...)`
-  로 원본 인코딩 바이트를 직접 넘긴다(이 프로젝트의 `PdfDocument.insert_image()`가
-  이미 같은 패턴을 씀).
+- `img_doc.tobytes()` 금지 — PyMuPDF 1.27+에서 assert 실패. `insert_image(stream=...)`도
+  촬영 방향(EXIF)을 무시하므로 `convert_to_pdf()`를 쓴다.
 """
 
 from __future__ import annotations
@@ -213,12 +212,14 @@ def hwp_batch_to_pdf(
 
 
 def image_to_pdf(img_path: Path) -> Path:
-    doc = fitz.open()
+    # 병합과 같은 방식(convert_to_pdf). 쪽을 만들어 insert_image로 원본 바이트를 넣으면
+    # 촬영 방향(EXIF)이 무시돼 세로로 찍은 휴대폰 사진이 옆으로 눕는다(2026-12-29).
+    # JPEG 원본은 다시 압축되지 않고 그대로 들어간다.
+    # img_doc.tobytes()는 PDF 전용이라 이미지 문서에 쓰면 PyMuPDF 1.27+에서 크래시한다.
     img_doc = fitz.open(str(img_path))
-    rect = img_doc[0].rect
+    pdf_bytes = img_doc.convert_to_pdf()
     img_doc.close()
-    page = doc.new_page(width=rect.width, height=rect.height)
-    page.insert_image(page.rect, stream=img_path.read_bytes())
+    doc = fitz.open("pdf", pdf_bytes)
     output = resolve_output_path(img_path.with_suffix(".pdf"))
     doc.save(str(output))
     doc.close()

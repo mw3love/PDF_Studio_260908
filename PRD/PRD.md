@@ -321,7 +321,7 @@ XChange 캡처에서 채택한 항목 8건:
 - `_hwp_save_pdf` — ⚠ `SaveAs("PDF")` 금지. 한컴에 저장된 인쇄 '모아 찍기'(`PrintMethod=4`)를 물려받아 **2-up 가로 PDF**로 나옴. `PrintToPDFEx` + `PrintMethod=0`을 쓸 것 (2026-07-22 실조건검증)
 - 팝업 3종 억제 — `RegisterModule(FilePathCheckDLL)` + 번들 DLL 레지스트리 등록 / `versionwarning:False` / `SetMessageBoxMode(0x1)`
 - COM 스레드 규칙 — 워커 스레드에서 `pythoncom.CoInitialize()`/`CoUninitialize()` 짝 필수
-- `image_to_pdf` — `img_doc.tobytes()` 금지(PyMuPDF 1.27+ assert 실패). `insert_image(stream=path.read_bytes())`를 쓸 것
+- `image_to_pdf` — `img_doc.tobytes()` 금지(PyMuPDF 1.27+ assert 실패). `convert_to_pdf()`를 쓸 것(병합과 같은 방식) — `insert_image(stream=...)`는 촬영 방향(EXIF)을 무시해 세로 휴대폰 사진이 눕는다(2026-12-29)
 
 ---
 
