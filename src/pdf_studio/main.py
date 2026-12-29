@@ -20,8 +20,8 @@ def _report_errors(errors: list[tuple[Path, Exception]], verb: str) -> None:
 def _convert_paths(paths: list[Path]) -> Path | None:
     """우클릭 'PDF Studio로 변환' — 선택된 각 파일을 PDF로 변환하고 첫 성공 결과를 연다.
 
-    다중 선택(Windows MultiSelectModel="Player")은 이 프로세스 한 번에 전체 파일을
-    넘겨받는다. HWP가 여럿이면 파일마다 개별로 `hwp_to_pdf`(매번 한컴 세션을 새로
+    다중 선택은 탐색기가 파일마다 따로 실행하지만, `run.py`가 `collector.gather`로
+    한 프로세스에 모아 넘긴다. HWP가 여럿이면 파일마다 개별로 `hwp_to_pdf`(매번 한컴 세션을 새로
     열고 닫음)를 부르는 대신 `hwp_batch_to_pdf`로 한 세션에 몰아서 처리한다 — 승인창이
     파일 수만큼 반복해서 뜨는 것과 Dispatch/Quit 왕복 비용을 피한다(자기검토로 발견,
     2026-09-09: 첫 구현은 파일마다 세션을 새로 열고 있었음).

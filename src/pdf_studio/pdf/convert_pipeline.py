@@ -49,7 +49,7 @@ def resolve_output_path(path: Path) -> Path:
 
 def _is_lock_error(e: Exception) -> bool:
     msg = str(e)
-    return "Permission denied" in msg or "cannot remove file" in msg or "used by another" in msg
+    return "Permission denied" in msg or "cannot remove file" in msg or "used by another" in msg or "File exists" in msg
 
 
 def _save_with_retry(save_fn: Callable[[Path], None], desired_path: Path, attempts: int = 5) -> Path:

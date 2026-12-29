@@ -315,7 +315,7 @@ XChange 캡처에서 채택한 항목 8건:
 
 ## 7. PDF_Maker에서 이식할 자산 — M7에서 이식 완료
 
-`PDF_Maker_260406\src\converter.py`에서 **복사**했다(경로는 PC마다 사용자 계정에 따라 다름 — CLAUDE.md "기존 PDF_Maker와의 관계" 참조. 공용 패키지화는 두 앱이 다 안정된 뒤에 판단). 출처를 주석에 남겼다. 이식 결과: `src/pdf_studio/pdf/convert_pipeline.py`(변환·병합 로직) + `src/pdf_studio/context_menu.py`(우클릭 레지스트리 등록, `install.py` 이식) + `src/pdf_studio/main.py`(CLI 서브커맨드).
+`PDF_Maker_260406\src\converter.py`에서 **복사**했다(경로는 PC마다 사용자 계정에 따라 다름 — CLAUDE.md "기존 PDF_Maker와의 관계" 참조. 공용 패키지화는 두 앱이 다 안정된 뒤에 판단). 출처를 주석에 남겼다. 이식 결과: `src/pdf_studio/pdf/convert_pipeline.py`(변환·병합 로직) + `src/pdf_studio/context_menu.py`(우클릭 레지스트리 등록, `install.py` 이식) + `src/pdf_studio/main.py`(CLI 서브커맨드) + `src/pdf_studio/collector.py`(우클릭 다중 선택 모으기, 2026-12-29).
 
 - `_hwp_session_convert` — 한컴 1세션 배치 변환(승인창 1회·성능)
 - `_hwp_save_pdf` — ⚠ `SaveAs("PDF")` 금지. 한컴에 저장된 인쇄 '모아 찍기'(`PrintMethod=4`)를 물려받아 **2-up 가로 PDF**로 나옴. `PrintToPDFEx` + `PrintMethod=0`을 쓸 것 (2026-07-22 실조건검증)
